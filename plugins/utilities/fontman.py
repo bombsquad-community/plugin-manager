@@ -14,9 +14,6 @@ in the texture format your platform's game loads: BC7 on desktop, ASTC on mobile
 RGBA8 where the game falls back. Every format is a KTX2 blob, the only container
 the game reads for asset packages.
 
-The UI is built on bauiv1x (byBordd/mods/bauiv1x.py); it is downloaded into your
-mods folder automatically if it is missing.
-
 Optional "Live preview" (View group in the toolbar): renders the font with the
 game's real glyph metrics and animates a few sample lines, with the baseline and
 advance widths marked in blue. It downloads and renders the font, so it is off
@@ -45,16 +42,17 @@ from bauiv1 import _commonassets as _CMA, _uiv1assets as _UIA, _classicassets as
 from _babase import bundled_asset_manifest_text as bam, bundled_cas_blob_bytes, bundled_cas_blob_size, preferred_texture_profile
 from bauiv1 import (
     MainWindow,
-    CallPartial,
     SpecialChar,
-    AppTimer as tuck,
-    apptimer as teck,
+    CallPartial,
     textwidget as tw,
+    apptimer as teck,
+    AppTimer as tuck,
     imagewidget as iw,
     scrollwidget as sw,
     buttonwidget as buw,
     screenmessage as SM,
     containerwidget as cw,
+    get_string_width as gsw,
     get_special_widget as zw,
     get_virtual_screen_size as res,
 )
@@ -1451,26 +1449,563 @@ def do_reset(t, mt):
 
 
 
-try:
-    import bauiv1x as bx
-except Exception:
-    bx = None
+class Widget:
+    def __init__(s):
+        s.transitioning_out = False
+    def __bool__(s):
+        return s.root.exists() and (not getattr(s.parent, 'transitioning_out', False))
+    def exists(s):
+        return bool(s)
+    @staticmethod
+    def lerp(a, b, t):
+        return a + (b - a) * t
+    @staticmethod
+    def ease_out(t):
+        return 1 - (1 - t) ** 3
 
-BX_URL = 'https://raw.githubusercontent.com/BroBordd/byBordd/main/mods/bauiv1x.py'
+class Button(Widget):
+    def __init__(s, parent, size=(200, 60), position=(0, 0), label='', border_ratio=(0.07, 0.13), color=(0, 0, 0), textcolor=(1, 1, 1), on_activate_call=None, border_color=None):
+        bx = size[0] / (1 + border_ratio[0] * 2)
+        by = size[1] / (1 + border_ratio[1] * 2)
+        pad_x = (size[0] - bx) / 2
+        pad_y = (size[1] - by) / 2
+        super().__init__()
+        s.parent = parent
+        s.size = size
+        s.position = position
+        s.label = label
+        s.border_ratio = border_ratio
+        s.border_color = border_color or textcolor
+        s.color = color
+        s.textcolor = textcolor
+        s.on_activate_call = on_activate_call
+        s.button_size = (bx, by)
+        s.pad = (pad_x, pad_y)
+        s.root = cw(parent=parent, size=size, position=position, background=False)
+        s.border = iw(parent=s.root, size=size, position=(0, 0), texture=gt('white'), color=s.border_color)
+        s.button = buw(parent=s.root, size=s.button_size, position=(pad_x, pad_y), label=s.label, enable_sound=False, texture=gt('white'), color=s.color, textcolor=s.textcolor, on_activate_call=s.on_activate_call)
+    def delete(s):
+        s.root.delete()
 
-def need_bx():
-    global bx
-    if bx: return True
-    try:
-        wr(join(app.env.python_directory_user, 'bauiv1x.py'), get(BX_URL))
-        import importlib
-        importlib.invalidate_caches()
-        import bauiv1x as m
-        bx = m
-    except Exception:
-        return False
-    return True
+class Toast(Widget):
+    def __init__(s, parent, text='This is a toast!', duration=3, color=(0.0, 0.0, 0.0)):
+        cent = parent.get_screen_space_center()
+        virt = res()
+        that = (hack := tw(parent=parent, size=(0, 0))).get_screen_space_center()
+        hack.delete()
+        pize = ((cent[0] - that[0]) * 2, (cent[1] - that[1]) * 2)
+        super().__init__()
+        s.parent = parent
+        s.duration = duration
+        s.color = color
+        text_w = gsw(text, True)
+        if text_w <= 0 and text:
+            text_w = len(text) * 30
+        pad_x = 40
+        height = 50
+        maxwidth = virt[0] * 0.8
+        width = min(maxwidth, text_w + pad_x * 2)
+        size = (width, height)
+        s.size = size
+        base_x = -virt[0] / 2 + pize[0] / 2 - cent[0]
+        s.root_x = base_x + (virt[0] - width) / 2
+        s.root_y = -virt[1] / 2 + pize[1] / 2 - cent[1]
+        s.root = cw(parent=parent, size=size, position=(s.root_x, s.root_y), background=False)
+        s.cap_l = iw(parent=s.root, texture=gt('circle'), position=(0, 0), size=(height, height), color=s.color, opacity=0.0)
+        s.cap_r = iw(parent=s.root, texture=gt('circle'), position=(width - height, 0), size=(height, height), color=s.color, opacity=0.0)
+        s.body_widget_bg = iw(parent=s.root, texture=gt('white'), color=s.color, position=(height / 2, 0), size=(width - height, height), opacity=0.0)
+        s.text_col = (1, 1, 1)
+        s.text_widget = tw(parent=s.root, position=(0, 0), size=size, text=text, h_align='center', v_align='center', maxwidth=max(1.0, width - pad_x * 2), color=(*s.text_col, 0.0))
+        s.life_timer = tuck(0.01, lambda: not s and s.delete(), repeat=True)
+        s.anim_finish = s.standby
+        s.anim_in()
+    def anim_in(s):
+        s.anim_start = 0.0
+        s.anim_end = 1.0
+        s.anim_fire()
+    def standby(s):
+        s.anim_timer = tuck(s.duration, s.dismiss)
+    def anim_out(s):
+        s.anim_start = 1.0
+        s.anim_end = 0.0
+        s.anim_fire()
+    def anim_fire(s):
+        s.anim_duration = 10
+        s.anim_indx = 0
+        s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+    def anim_step(s):
+        if not s:
+            return
+        s.anim_indx += 1
+        if s.anim_indx > s.anim_duration:
+            s.anim_timer = None
+            s.anim_apply(s.anim_end)
+            s.anim_finish()
+            return
+        t = s.anim_indx / s.anim_duration
+        eased_t = s.ease_out(t)
+        value = s.lerp(s.anim_start, s.anim_end, eased_t)
+        s.anim_apply(value)
+    def anim_apply(s, t):
+        iw(s.cap_l, opacity=t)
+        iw(s.cap_r, opacity=t)
+        iw(s.body_widget_bg, opacity=t)
+        tw(s.text_widget, color=(*s.text_col, t))
+    def dismiss(s):
+        if s.transitioning_out:
+            return
+        s.transitioning_out = True
+        s.anim_finish = s.delete
+        s.anim_out()
+    def delete(s):
+        s.anim_timer = None
+        s.life_timer = None
+        s.root.delete()
 
+class Switch(Widget):
+    def __init__(s, parent, size=(80, 50), position=(0, 0), value=False, color=(0, 0, 0), on_value_change=None):
+        super().__init__()
+        s.parent = parent
+        s.size = size
+        s.value = value
+        s.anim_t = 1.0 if value else 0.0
+        s.color = color
+        s.on_value_change = on_value_change
+        s.bleed = 0.5
+        s.bg_bleed = 0.5
+        s.root = cw(parent=parent, size=size, background=False, position=position)
+        col = s.color
+        iw(parent=s.root, texture=gt('circle'), position=(0, 0), size=(size[1], size[1]), color=col)
+        iw(parent=s.root, texture=gt('circle'), position=(size[0] - size[1], 0), size=(size[1], size[1]), color=col)
+        iw(parent=s.root, texture=gt('white'), color=col, position=(size[1] / 2, s.bleed), size=(size[0] - size[1], size[1] - s.bleed * 2.0))
+        s.wear()
+        s.button = buw(parent=s.root, texture=gt('empty'), enable_sound=False, label='', size=size, position=(0, 0), on_activate_call=s.toggle)
+        s.anim_timer = None
+    @staticmethod
+    def lerp_col(a, b, t):
+        return tuple((Widget.lerp(a[i], b[i], t) for i in range(3)))
+    def toggle(s):
+        snd('deek')
+        s.value = not s.value
+        s.anim_start = s.anim_t
+        s.anim_end = 1.0 if s.value else 0.0
+        s.anim_fire()
+        if s.on_value_change:
+            s.on_value_change(s.value)
+    def anim_fire(s):
+        s.anim_duration = 20
+        s.anim_indx = 0
+        s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+    def anim_step(s):
+        if not s:
+            return
+        s.anim_indx += 1
+        if s.anim_indx > s.anim_duration:
+            s.anim_timer = None
+            s.anim_t = s.anim_end
+            s.anim_apply()
+            return
+        t = s.anim_indx / s.anim_duration
+        eased_t = s.ease_out(t)
+        s.anim_t = s.lerp(s.anim_start, s.anim_end, eased_t)
+        s.anim_apply()
+    def anim_apply(s):
+        s.wiggle()
+    def wear(s):
+        pize = s.size
+        s.track_off_col = (0.15, 0.15, 0.15)
+        s.track_on_col = (0.45, 0.45, 0.45)
+        s.thumb_off_col = (1, 1, 1)
+        s.thumb_on_col = (0.05, 0.05, 0.05)
+        rim = pize[1] * 0.08
+        chunk_h = pize[1] - rim * 2
+        bar_w = pize[0] - pize[1]
+        juice = s.lerp_col(s.track_off_col, s.track_on_col, s.anim_t)
+        s.capsule_l = iw(parent=s.root, texture=gt('circle'), position=(rim, rim), size=(chunk_h, chunk_h), color=juice)
+        s.capsule_r = iw(parent=s.root, texture=gt('circle'), position=(pize[0] - pize[1] + rim, rim), size=(chunk_h, chunk_h), color=juice)
+        s.capsule_bar = iw(parent=s.root, texture=gt('white'), color=juice, position=(pize[1] / 2, rim + s.bg_bleed), size=(bar_w, chunk_h - s.bg_bleed * 2.0))
+        squirt_lo = 0.55
+        squirt_hi = 0.82
+        gap_lo = pize[1] * 0.12
+        gap_hi = pize[1] * 0.08
+        s.nub_lo_size = pize[1] * squirt_lo
+        s.nub_hi_size = pize[1] * squirt_hi
+        s.nub_lo_x = gap_lo
+        s.nub_hi_x = pize[0] - s.nub_hi_size - gap_hi
+        blob_size = s.lerp(s.nub_lo_size, s.nub_hi_size, s.anim_t)
+        nub_x = s.lerp(s.nub_lo_x, s.nub_hi_x, s.anim_t)
+        nub_y = (pize[1] - blob_size) / 2
+        blob = s.lerp_col(s.thumb_off_col, s.thumb_on_col, s.anim_t)
+        s.thumb = iw(parent=s.root, texture=gt('circle'), position=(nub_x, nub_y), size=(blob_size, blob_size), color=blob)
+        n = 80
+        pts = [(0.3, 0.5), (0.42, 0.38), (0.66, 0.62)]
+        dot = blob_size * 0.06
+        off_x = 0.05
+        off_y = -0.05
+        s.dots = []
+        for i in range(n):
+            t = i / (n - 1)
+            seg = t * (len(pts) - 1)
+            a = pts[int(seg)]
+            b = pts[min(int(seg) + 1, len(pts) - 1)]
+            f = seg - int(seg)
+            px = s.lerp(a[0], b[0], f)
+            py = s.lerp(a[1], b[1], f)
+            dx = nub_x + (px + off_x) * blob_size - dot / 2
+            dy = nub_y + (py + off_y) * blob_size - dot / 2
+            d = iw(parent=s.root, texture=gt('circle'), position=(dx, dy), size=(dot, dot), color=juice, opacity=s.anim_t)
+            s.dots.append(d)
+    def wiggle(s):
+        pize = s.size
+        juice = s.lerp_col(s.track_off_col, s.track_on_col, s.anim_t)
+        blob = s.lerp_col(s.thumb_off_col, s.thumb_on_col, s.anim_t)
+        blob_size = s.lerp(s.nub_lo_size, s.nub_hi_size, s.anim_t)
+        nub_x = s.lerp(s.nub_lo_x, s.nub_hi_x, s.anim_t)
+        nub_y = (pize[1] - blob_size) / 2
+        iw(s.capsule_l, color=juice)
+        iw(s.capsule_r, color=juice)
+        iw(s.capsule_bar, color=juice)
+        iw(s.thumb, position=(nub_x, nub_y), size=(blob_size, blob_size), color=blob)
+        n = 80
+        pts = [(0.3, 0.5), (0.42, 0.38), (0.66, 0.62)]
+        dot = blob_size * 0.06
+        off_x = 0.05
+        off_y = -0.05
+        for i in range(n):
+            t = i / (n - 1)
+            seg = t * (len(pts) - 1)
+            a = pts[int(seg)]
+            b = pts[min(int(seg) + 1, len(pts) - 1)]
+            f = seg - int(seg)
+            px = s.lerp(a[0], b[0], f)
+            py = s.lerp(a[1], b[1], f)
+            dx = nub_x + (px + off_x) * blob_size - dot / 2
+            dy = nub_y + (py + off_y) * blob_size - dot / 2
+            iw(s.dots[i], position=(dx, dy), size=(dot, dot), color=juice, opacity=s.anim_t)
+
+class ProgressBar(Widget):
+    def __init__(s, parent, size=(400, 20), position=(0, 0), value=0.0, indeterminate=False, color=(1, 1, 1)):
+        super().__init__()
+        s.parent = parent
+        s.size = size
+        s.value = value
+        s.indeterminate = indeterminate
+        s.color = color
+        s.root = cw(parent=parent, size=size, background=False, position=position)
+        pize = s.size
+        border_col = (0.05, 0.05, 0.05)
+        iw(parent=s.root, texture=gt('circle'), position=(0, 0), size=(pize[1], pize[1]), color=border_col)
+        iw(parent=s.root, texture=gt('circle'), position=(pize[0] - pize[1], 0), size=(pize[1], pize[1]), color=border_col)
+        iw(parent=s.root, texture=gt('white'), color=border_col, position=(pize[1] / 2, 0), size=(pize[0] - pize[1], pize[1]))
+        rim = pize[1] * 0.12
+        chunk = (pize[0] - rim * 2, pize[1] - rim * 2)
+        chunk_y = rim
+        empty_col = (0.55, 0.55, 0.55)
+        iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=empty_col)
+        iw(parent=s.root, texture=gt('circle'), position=(rim + chunk[0] - chunk[1], chunk_y), size=(chunk[1], chunk[1]), color=empty_col)
+        s.track = iw(parent=s.root, texture=gt('white'), color=empty_col, position=(rim + chunk[1] / 2, chunk_y), size=(chunk[0] - chunk[1], chunk[1]))
+        s.rim = rim
+        s.chunk = chunk
+        s.chunk_y = chunk_y
+        s.cap_l = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=0.0 if s.indeterminate else 1.0)
+        chunk_t = 0.0 if s.indeterminate else s.value
+        s.fill = iw(parent=s.root, texture=gt('white'), color=s.color, position=(rim + chunk[1] / 2, chunk_y), size=(max(0.0, chunk[0] * chunk_t - chunk[1] / 2), chunk[1]))
+        s.wave_l = None
+        s.wave_r = None
+        s.wave_h = None
+        if s.indeterminate:
+            s.wave_l = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=1.0)
+            s.wave_r = iw(parent=s.root, texture=gt('circle'), position=(rim + chunk[0] - chunk[1], chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=0.0)
+            s.wave_h = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=0.0)
+        s.anim_timer = None
+        if s.indeterminate:
+            s.anim_indx = 0
+            s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+    def set_value(s, value):
+        s.value = value
+        chunk = s.chunk
+        iw(s.fill, size=(max(0.0, chunk[0] * value - chunk[1] / 2), chunk[1]))
+    def anim_step(s):
+        if not s:
+            return
+        rim = s.rim
+        chunk = s.chunk
+        chunk_y = s.chunk_y
+        radius = chunk[1] / 2
+        s.anim_indx += 1
+        loop = 100
+        t = s.anim_indx % loop / loop
+        head_t = s.ease_out(min(1.0, t * 1.6))
+        tail_t = s.ease_out(max(0.0, (t - 0.35) * 1.55))
+        head = s.lerp(0.0, 1.0, head_t)
+        tail = s.lerp(0.0, 1.0, tail_t)
+        head = max(head, tail)
+        span = chunk[0] - radius * 2
+        head_px = rim + radius + span * head
+        tail_px = rim + radius + span * tail
+        w = max(0.0, head_px - tail_px)
+        w_drawn = w if w > chunk[1] else 0.0
+        iw(s.fill, position=(tail_px, chunk_y), size=(w_drawn, chunk[1]))
+        fade_span_l = 0.05
+        alpha_l = 1.0 if tail <= 0.0 else max(0.0, 1.0 - tail / fade_span_l)
+        iw(s.wave_l, opacity=alpha_l)
+        right_wall = rim + chunk[0] - radius
+        cap_x = min(tail_px, right_wall) - radius
+        hold_start = 0.625
+        hold_end = 1.0
+        hold_mid = hold_start + (hold_end - hold_start) / 2 + 0.072
+        fade_span = 0.08
+        fade_t = 1.0
+        if t >= hold_mid - fade_span:
+            fade_t = max(0.0, (hold_mid - t) / fade_span)
+        left_wall = rim + radius
+        cap_h_x = max(head_px, left_wall) - radius
+        merge_t = s.ease_out(max(0.0, min(1.0, 1.0 - fade_t)))
+        cap_x_merged = s.lerp(cap_x, cap_h_x, merge_t)
+        alpha = 1.0 - merge_t if w > 0.0 else 0.0
+        iw(s.wave_r, position=(cap_x_merged, chunk_y), opacity=alpha)
+        alpha_h = fade_t if w > 0.0 else 0.0
+        iw(s.wave_h, position=(cap_h_x, chunk_y), opacity=alpha_h)
+    def delete(s):
+        s.anim_timer = None
+        s.root.delete()
+
+class Dialog(Widget):
+    BG_SCALE_MIN = 0.85
+    BG_SCALE_MAX = 1.0
+    def __init__(s, parent=None, title='Dialog', text='', action_label='OK', action_callback=None, cancel_label='Cancel', cancel_callback=None, color=(0.94, 0.94, 0.94)):
+        pize = (420, 240)
+        margin = 16
+        titlebar_h = 36
+        btn_size = (100, 32)
+        btn_gap = 16
+        icon_size = titlebar_h * 0.7
+        super().__init__()
+        s.parent = parent or zw('overlay_stack')
+        s.size = pize
+        s.color = color
+        s.root = cw(parent=s.parent, transition='none', size=pize, background=False)
+        s.bg_pize = pize
+        s.bg_widget = iw(parent=s.root, texture=gt('white'), size=pize, position=(0, 0), color=s.color, opacity=0.0)
+        s.border_widget = iw(parent=s.root, texture=gt('white'), size=(pize[0] + 2, pize[1] + 2), position=(-1, -1), color=(0.6, 0.6, 0.6), opacity=0.0)
+        s.border_fill_widget = iw(parent=s.root, texture=gt('white'), size=pize, position=(0, 0), color=s.color, opacity=0.0)
+        titlebar_y = pize[1] - titlebar_h
+        s.titlebar_widget = iw(parent=s.root, texture=gt('white'), size=(pize[0], titlebar_h), position=(0, titlebar_y), color=(0.88, 0.88, 0.88), opacity=0.0)
+        icon_head_x = margin * 0.5
+        icon_head_y = titlebar_y + (titlebar_h - icon_size) / 2
+        s.icon_head_widget = iw(parent=s.root, texture=gt('white'), size=(icon_size, icon_size), position=(icon_head_x, icon_head_y), color=(0.5, 0.5, 0.5), opacity=0.0)
+        eye_size = icon_size * 0.16
+        eye_y = icon_head_y + icon_size * 0.58
+        eye_l_x = icon_head_x + icon_size * 0.22
+        eye_r_x = icon_head_x + icon_size * 0.62
+        s.icon_eye_l_widget = iw(parent=s.root, texture=gt('white'), size=(eye_size, eye_size), position=(eye_l_x, eye_y), color=s.color, opacity=0.0)
+        s.icon_eye_r_widget = iw(parent=s.root, texture=gt('white'), size=(eye_size, eye_size), position=(eye_r_x, eye_y), color=s.color, opacity=0.0)
+        mouth_w = icon_size * 0.55
+        mouth_h = icon_size * 0.09
+        mouth_x = icon_head_x + (icon_size - mouth_w) / 2
+        mouth_y = icon_head_y + icon_size * 0.2
+        s.icon_mouth_widget = iw(parent=s.root, texture=gt('white'), size=(mouth_w, mouth_h), position=(mouth_x, mouth_y), color=s.color, opacity=0.0)
+        title_x = icon_head_x * 2 + icon_size - margin
+        title_w = pize[0] - title_x - margin - titlebar_h
+        s.title_col = (0.1, 0.1, 0.1)
+        s.title_widget = tw(parent=s.root, position=(title_x, titlebar_y), size=(title_w, titlebar_h), text=title, v_align='center', maxwidth=title_w - 8, scale=0.85, color=(*s.title_col, 0.0))
+        close_size = titlebar_h * 0.9
+        close_inset = (titlebar_h - close_size) / 2
+        s.close_textcol = (0.1, 0.1, 0.1)
+        s.close_btn = buw(parent=s.root, texture=gt('white'), color=(0.88, 0.88, 0.88), textcolor=(*s.close_textcol, 0.0), enable_sound=False, size=(close_size, close_size), position=(pize[0] - close_size - close_inset, titlebar_y + close_inset), label=SpecialChar.CLOSE.value, on_activate_call=s.dismiss, opacity=0.0)
+        body_top = titlebar_y
+        body_bottom = btn_size[1] + margin * 2
+        s.body_col = (0.15, 0.15, 0.15)
+        s.body_widget = tw(parent=s.root, position=(margin, body_bottom), size=(pize[0] - margin * 2, body_top - body_bottom), text=text, h_align='left', v_align='center', maxwidth=pize[0] - margin * 2, color=(*s.body_col, 0.0))
+        btn_y = margin
+        rip = pize[0] - margin
+        s.cancel_btn = None
+        if cancel_label:
+            cancel_x = rip - btn_size[0]
+            s.cancel_textcol = (1, 1, 1)
+            s.cancel_btn = buw(parent=s.root, texture=gt('white'), color=(0.45, 0.45, 0.45), textcolor=(*s.cancel_textcol, 0.0), enable_sound=False, size=btn_size, position=(cancel_x, btn_y), label=cancel_label, on_activate_call=CallPartial(s.press, cancel_callback), opacity=0.0)
+            action_x = cancel_x - btn_gap - btn_size[0]
+        else:
+            action_x = rip - btn_size[0]
+        s.action_textcol = (1, 1, 1)
+        s.action_btn = buw(parent=s.root, texture=gt('white'), color=(0.0, 0.0, 0.0), textcolor=(*s.action_textcol, 0.0), enable_sound=False, size=btn_size, position=(action_x, btn_y), label=action_label, on_activate_call=CallPartial(s.press, action_callback), opacity=0.0)
+        s.life_timer = tuck(0.01, lambda: not s and s.delete(), repeat=True)
+        s.anim_timer = None
+        s.anim_in()
+    def anim_in(s):
+        s.anim_start = s.BG_SCALE_MIN
+        s.anim_end = s.BG_SCALE_MAX
+        s.anim_apply(s.anim_start)
+        s.anim_fire()
+    def anim_out(s):
+        s.anim_start = s.BG_SCALE_MAX
+        s.anim_end = s.BG_SCALE_MIN
+        s.anim_fire()
+    def anim_fire(s):
+        s.anim_duration = 10
+        s.anim_indx = 0
+        s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+    def anim_step(s):
+        if not s.root.exists():
+            s.anim_timer = None
+            return
+        s.anim_indx += 1
+        if s.anim_indx > s.anim_duration:
+            s.anim_timer = None
+            s.anim_apply(s.anim_end)
+            if s.transitioning_out:
+                s.delete()
+            return
+        t = s.anim_indx / s.anim_duration
+        eased_t = s.ease_out(t)
+        value = s.lerp(s.anim_start, s.anim_end, eased_t)
+        s.anim_apply(value)
+    def anim_apply(s, t):
+        scale_span = s.BG_SCALE_MAX - s.BG_SCALE_MIN
+        fade_t = (t - s.BG_SCALE_MIN) / scale_span if scale_span else 1.0
+        fade_t = max(0.0, min(1.0, fade_t))
+        bg_w = s.bg_pize[0] * t
+        bg_h = s.bg_pize[1] * t
+        extra_x = s.bg_pize[0] - bg_w
+        extra_y = s.bg_pize[1] - bg_h
+        iw(s.bg_widget, size=(bg_w, bg_h), position=(extra_x / 2, extra_y / 2), opacity=fade_t)
+        iw(s.border_widget, opacity=fade_t)
+        iw(s.border_fill_widget, opacity=fade_t)
+        iw(s.titlebar_widget, opacity=fade_t)
+        iw(s.icon_head_widget, opacity=fade_t)
+        iw(s.icon_eye_l_widget, opacity=fade_t)
+        iw(s.icon_eye_r_widget, opacity=fade_t)
+        iw(s.icon_mouth_widget, opacity=fade_t)
+        tw(s.title_widget, color=(*s.title_col, fade_t))
+        tw(s.body_widget, color=(*s.body_col, fade_t))
+        buw(s.close_btn, opacity=fade_t, textcolor=(*s.close_textcol, fade_t))
+        if s.cancel_btn:
+            buw(s.cancel_btn, opacity=fade_t, textcolor=(*s.cancel_textcol, fade_t))
+        buw(s.action_btn, opacity=fade_t, textcolor=(*s.action_textcol, fade_t))
+    def press(s, callback):
+        snd('deek')
+        if callback:
+            callback()
+        s.dismiss()
+    def dismiss(s):
+        if s.transitioning_out:
+            return
+        snd('deek')
+        s.transitioning_out = True
+        s.anim_out()
+    def delete(s):
+        s.anim_timer = None
+        s.life_timer = None
+        s.root.delete()
+
+class TextBox(Widget):
+    def __init__(s, parent, text='', hint='Write Something...', position=(0, 0), size=(300, 40), scale=1.0, on_text_change=None):
+        super().__init__()
+        s.parent = parent
+        s.text = text
+        s.hint = hint
+        s.size = size
+        s.scale = scale
+        s.on_text_change = on_text_change
+        s.focused = False
+        s.blink_state = False
+        s.border_thick = 1.2
+        s.pad_left = 14.0
+        clear_sz = size[1] - 12.0
+        clear_x = size[0] - clear_sz - 6.0
+        clear_y = 6.0
+        s.clear_sz = clear_sz
+        s.max_text_w = clear_x - s.pad_left - 8.0
+        text_x = s.pad_left + (s.scale - 1.0) * (s.max_text_w / 2.0) if s.scale != 1.0 else s.pad_left
+        s.text_x = text_x
+        cursor_h = size[1] * 0.52
+        s.cursor_y = (size[1] - cursor_h) / 2.0
+        s.cursor_h = cursor_h
+        s.root = cw(parent=parent, size=size, background=False, position=position)
+        s.border = iw(parent=s.root, texture=gt('white'), size=size, position=(0, 0), color=(0.0, 0.0, 0.0))
+        s.bg = iw(parent=s.root, texture=gt('white'), size=(size[0] - s.border_thick * 2.0, size[1] - s.border_thick * 2.0), position=(s.border_thick, s.border_thick), color=(1.0, 1.0, 1.0))
+        s.button = buw(parent=s.root, texture=gt('empty'), enable_sound=False, label='', size=size, position=(0, 0), on_activate_call=s.press, on_select_call=s.focus)
+        s.engine = tw(parent=s.root, size=(0, 0), position=(-999, -999), text=s.text, editable=True)
+        s.hint_widget = tw(parent=s.root, position=(s.text_x, 0), size=(s.max_text_w, size[1]), text=s.hint, v_align='center', h_align='left', scale=s.scale, color=(0.55, 0.55, 0.55, 0.0 if s.text else 0.5), maxwidth=s.max_text_w)
+        s.label_widget = tw(parent=s.root, position=(s.text_x, 0), size=(s.max_text_w, size[1]), text=s.text, v_align='center', h_align='left', scale=s.scale, color=(0.1, 0.1, 0.1), maxwidth=s.max_text_w)
+        s.blinker = iw(parent=s.root, texture=gt('white'), size=(1.8, s.cursor_h), position=(s.pad_left, s.cursor_y), color=(0.1, 0.1, 0.1), opacity=0.0)
+        s.clear_btn = buw(parent=s.root, texture=gt('white'), enable_sound=False, size=(clear_sz, clear_sz), position=(clear_x, clear_y), color=(0.88, 0.88, 0.88), textcolor=(0.45, 0.45, 0.45), label=SpecialChar.CLOSE.value, on_activate_call=s.clear)
+        s.blink_timer = None
+        s.update_blinker_pos()
+        s.poll_timer = tuck(1 / 60, s.poll, repeat=True)
+    def focus(s):
+        if s.focused:
+            return
+        s.focused = True
+        tw(s.hint_widget, color=(0.55, 0.55, 0.55, 0.0))
+        s.update_blinker_pos()
+        s.reset_blink()
+    def unfocus(s):
+        if not s.focused:
+            return
+        s.focused = False
+        s.stop_blink()
+        tw(s.hint_widget, color=(0.55, 0.55, 0.55, 0.0 if s.text else 0.5))
+    def press(s):
+        snd('deek')
+        s.engine.activate()
+        s.focus()
+    def clear(s):
+        snd('deek')
+        s.text = ''
+        tw(s.engine, text='')
+        tw(s.label_widget, text='')
+        hint_alpha = 0.0 if s.focused else 0.5
+        tw(s.hint_widget, color=(0.55, 0.55, 0.55, hint_alpha))
+        s.update_blinker_pos()
+        if s.focused:
+            s.reset_blink()
+        else:
+            s.stop_blink()
+        if s.on_text_change:
+            s.on_text_change('')
+    def update_blinker_pos(s):
+        text_w = gsw(s.text, suppress_warning=True) * s.scale if s.text else 0.0
+        max_visual_w = s.max_text_w * s.scale
+        cx = min(s.pad_left + text_w + 1.5, s.pad_left + max_visual_w)
+        s.blinker.exists() and iw(s.blinker, position=(cx, s.cursor_y))
+    def reset_blink(s):
+        s.blink_state = True
+        s.blinker.exists() and iw(s.blinker, opacity=1.0)
+        s.blink_timer = tuck(0.45, s.toggle_blink, repeat=True)
+    def stop_blink(s):
+        s.blink_timer = None
+        s.blink_state = False
+        s.blinker.exists() and iw(s.blinker, opacity=0.0)
+    def toggle_blink(s):
+        if not s.root.exists() or getattr(s.parent, 'transitioning_out', False):
+            s.stop_blink()
+            return
+        if not s.focused:
+            s.stop_blink()
+            return
+        s.blink_state = not s.blink_state
+        iw(s.blinker, opacity=1.0 if s.blink_state else 0.0)
+    def poll(s):
+        if not s.root.exists() or getattr(s.parent, 'transitioning_out', False):
+            s.poll_timer = None
+            s.stop_blink()
+            return
+        if s.focused and hasattr(s.parent, 'get_selected_child') and (s.parent.get_selected_child() != s.root):
+            s.unfocus()
+        current = tw(query=s.engine)
+        if current != s.text:
+            s.text = current
+            tw(s.label_widget, text=s.text)
+            hint_alpha = 0.0 if s.focused or s.text else 0.5
+            tw(s.hint_widget, color=(0.55, 0.55, 0.55, hint_alpha))
+            s.update_blinker_pos()
+            if s.focused:
+                s.reset_blink()
+            else:
+                s.stop_blink()
+            if s.on_text_change:
+                s.on_text_change(s.text)
 
 PV_POOL = 1000
 PV_GUIDES = 40
@@ -1618,7 +2153,7 @@ def rect(p, x, y, w, h, c, o=1.0):
 
 def button(p, label, oac, x, y, slot, h, color=C.BTN, border=C.LINE, scale=0.8):
     w = slot * SHRINK
-    b = bx.Button(parent=p, size=(w, h), position=(x + (slot - w) / 2, y), label=label,
+    b = Button(parent=p, size=(w, h), position=(x + (slot - w) / 2, y), label=label,
                   color=color, textcolor=C.TXT, border_color=border, on_activate_call=oac,
                   border_ratio=(BORDER_X, 0.13))
     buw(b.button, text_scale=scale)
@@ -1666,7 +2201,7 @@ class PBar:
         if m != s.mode:
             s.kill()
             s.mode = m
-            s.bar = bx.ProgressBar(parent=s.p, size=s.sz, position=s.pos, value=0.0, indeterminate=(m == 'i'), color=s.co)
+            s.bar = ProgressBar(parent=s.p, size=s.sz, position=s.pos, value=0.0, indeterminate=(m == 'i'), color=s.co)
         if m == 'd': s.bar.set_value(max(0.0, min(1.0, v)))
     def tint(s, c):
         try:
@@ -1724,8 +2259,7 @@ class FontMan(MainWindow):
         button(s.p, 'Del', s.rm, g1 + 3 * slot, by, slot, bh)
         button(s.p, 'Apply', s.apply, g2, by, slot, bh, color=C.OKB)
         button(s.p, 'Reset', s.reset, g2 + slot, by, slot, bh)
-        bx.Switch(parent=s.p, size=(60, 34), position=(g3 + 6, by + (bh - 34) / 2), value=s.pvon,
-                  style=bx.Switch.Style.MATERIAL, on_value_change=s.pv_toggle)
+        Switch(parent=s.p, size=(60, 34), position=(g3 + 6, by + (bh - 34) / 2), value=s.pvon, on_value_change=s.pv_toggle)
         txt(s.p, 'Live preview', g3 + 74, by, vw - 80, bh, scale=0.8)
         ah = 28
         a0 = r0 - ah
@@ -1876,7 +2410,7 @@ class FontMan(MainWindow):
         try:
             s.tt and not s.tt.transitioning_out and s.tt.dismiss()
             p = s.ov.root if s.ov and not s.ov.closed else s.p
-            s.tt = bx.Toast(parent=p, text=m, duration=2.6, color=(0.05, 0.3, 0.1) if ok else (0.45, 0.1, 0.1))
+            s.tt = Toast(parent=p, text=m, duration=2.6, color=(0.05, 0.3, 0.1) if ok else (0.45, 0.1, 0.1))
         except Exception:
             SM(m, color=C.TXT if ok else (1, 0.4, 0.4))
     def blk(s, m=None):
@@ -1926,7 +2460,7 @@ class FontMan(MainWindow):
             s.fsrc()
             s.ffont()
             s.fsel()
-        d = bx.Dialog(title='Remove source', text=f'Remove {nm(a)} and its cached list?',
+        d = Dialog(title='Remove source', text=f'Remove {nm(a)} and its cached list?',
                       action_label='Remove', action_callback=go, cancel_label='Cancel')
         cw(d.root, on_cancel_call=d.dismiss)
         snd('powerup01')
@@ -1938,7 +2472,7 @@ class FontMan(MainWindow):
         f = s.ov = Frame(w, h, 'Add source', s.add_close, outside=True)
         win = f.win
         txt(win, 'owner/repo[/path][@ref] or a GitHub URL', m, h - TH - 32, w - 2 * m, 24, scale=0.75, color=C.DIM)
-        box = bx.TextBox(parent=win, position=(m, h - TH - 32 - 48), size=(w - 2 * m, 42), hint='JetBrains/JetBrainsMono/fonts/ttf')
+        box = TextBox(parent=win, position=(m, h - TH - 32 - 48), size=(w - 2 * m, 42), hint='JetBrains/JetBrainsMono/fonts/ttf')
         def ok():
             a = parse(box.text or '')
             if not a: return s.blk('Invalid source.')
@@ -2204,7 +2738,5 @@ class byBordd(Plugin):
                 if action.name != ACT: return super().local_action(action)
                 w = action.window
                 if not w.main_window_has_control(): return
-                if not need_bx():
-                    return SM('FontMan needs bauiv1x.py in your mods folder (could not download it).', color=(1, 0.4, 0.4))
                 w.main_window_replace(lambda: FontMan(action.widget))
         sd.AllSettingsController = FontManSettingsController
