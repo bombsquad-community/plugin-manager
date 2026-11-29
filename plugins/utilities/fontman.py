@@ -7,7 +7,7 @@ FontMan v2.0.0 - Font Manager
 
 Adds a Font Manager button in the settings menu. Change the game's font to any
 TTF from GitHub. Load a source (cached on disk, re-pull anytime), pick a font,
-apply, restart. Reset makes the game restore its own original font files.
+apply and the game reloads the font live. Reset makes the game restore its own original font files.
 Built-in sources are fixed, but you can add your own (owner/repo[/path][@ref]).
 Needs BombSquad 1.8 (asset packages). Fonts are generated on the fly from the TTF,
 in the texture format your platform's game loads: BC7 on desktop, ASTC on mobile,
@@ -56,6 +56,11 @@ from bauiv1 import (
     get_special_widget as zw,
     get_virtual_screen_size as res,
 )
+
+try: from _babase import reload_changed_media
+except ImportError: reload_changed_media = None
+try: from _babase import reload_media
+except ImportError: reload_media = None
 
 __version__ = '2.0.0'
 
@@ -1322,6 +1327,11 @@ def parse(t):
 
 class Stop(Exception): pass
 
+def rld():
+    try: reload_changed_media and reload_changed_media()
+    except Exception: pass
+    reload_media and teck(1.5, reload_media)
+
 class Task:
     def __init__(s):
         s.l = []
@@ -1330,6 +1340,7 @@ class Task:
         s.res = ''
         s.cur = None
         s.out = None
+        s.rl = 0
     def log(s, *a): s.l.append(' '.join(map(str, a)))
     def pg(s, f): s.p = None if f is None else max(s.p or 0, min(1.0, f))
     def chk(s):
@@ -1421,8 +1432,8 @@ def do_apply(t, src, it, mt):
         except OSError: pass
         raise
     t.cur = dict(n=fn, r=nm(src))
-    t.ok = True
-    return f'Installed {fn}. Restart BombSquad!'
+    t.ok = t.rl = True
+    return f'Installed {fn}. Reloading fonts...'
 
 def do_reset(t, mt):
     A = _ctx()
@@ -1444,8 +1455,8 @@ def do_reset(t, mt):
         remove(A._writable_blob_path(h))
         t.log(f'Dropped {h[:8]}, ' + ('bundled copy takes over' if bundled_cas_blob_size(h) == canon else 'game re-downloads it'))
         t.pg(0.5 + (i + 1) / len(bad) * 0.5)
-    t.ok = True
-    return f'Reset {len(bad)} files. Restart BombSquad!'
+    t.ok = t.rl = True
+    return f'Reset {len(bad)} files. Reloading fonts...'
 
 
 
@@ -2556,6 +2567,7 @@ class FontMan(MainWindow):
         s.ov = s.busy = None
         t.cur is not None and var('cur', t.cur)
         s.tst(t.res, t.ok)
+        t.rl and rld()
         s.then()
     def bye(s):
         if s.busy or s.ov: return s.blk()
