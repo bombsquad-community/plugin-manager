@@ -2882,6 +2882,21 @@
           "md5sum": "6923805eb748fddc6754ad38faedf231"
         }
       }
+    },
+    "fontman": {
+      "description": "Change the game's font to any TTF from GitHub. Add your own sources, reset anytime.",
+      "external_url": "https://BroBordd.github.io/byBordd",
+      "authors": [
+        {
+          "name": "BrotherBoard",
+          "email": "brobordd@gmail.com",
+          "discord": "BrotherBoard",
+          "github": "BroBordd"
+        }
+      ],
+      "versions": {
+        "2.0.0": null
+      }
     }
   }
 }

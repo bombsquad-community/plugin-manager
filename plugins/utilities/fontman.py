@@ -55,12 +55,18 @@ from bauiv1 import (
     get_virtual_screen_size as res,
 )
 
-try: from _babase import reload_changed_media
-except ImportError: reload_changed_media = None
-try: from _babase import reload_media
-except ImportError: reload_media = None
-try: from babase._asset_packages import builtin_asset_package_apvernums
-except ImportError: builtin_asset_package_apvernums = None
+try:
+    from _babase import reload_changed_media
+except ImportError:
+    reload_changed_media = None
+try:
+    from _babase import reload_media
+except ImportError:
+    reload_media = None
+try:
+    from babase._asset_packages import builtin_asset_package_apvernums
+except ImportError:
+    builtin_asset_package_apvernums = None
 
 __version__ = '2.0.0'
 
@@ -78,6 +84,7 @@ plugman = dict(
     ],
     version=__version__,
 )
+
 
 class TTF:
     def __init__(s, data):
@@ -230,6 +237,7 @@ class TTF:
                 break
         return out
 
+
 def flatten(contour, scale):
     n = len(contour)
     if n < 2:
@@ -271,6 +279,7 @@ def flatten(contour, scale):
     if ctrl is not None:
         quad(cur, ctrl, start)
     return out
+
 
 def _line(a, w, h, x0, y0, x1, y1):
     if y0 == y1:
@@ -317,6 +326,7 @@ def _line(a, w, h, x0, y0, x1, y1):
             a[ls + x1i] += dd * am
         x = xn
 
+
 def rasterize(polys):
     xs = [p[0] for pl in polys for p in pl]
     ys = [p[1] for pl in polys for p in pl]
@@ -343,6 +353,7 @@ def rasterize(polys):
             out[b + x] = 255 if v >= 1 else int(v * 255 + 0.5)
     return ox, oy, w, h, bytes(out)
 
+
 class Metrics:
     START = [0, 258, 416, 546, 698, 981, 1138, 1276]
 
@@ -353,11 +364,13 @@ class Metrics:
         st = s.START[page]
         return [(st + i, g) for i, g in enumerate(s.pages[page])]
 
+
 PAD_EM = 0.097
 
 CAP_EM = 0.579
 
 LIM_EM = 0.02
+
 
 def fit_params(font):
     g = font.cmap.get(ord('H'))
@@ -370,6 +383,7 @@ def fit_params(font):
         top = 0.7 * font.upem
     return CAP_EM / top
 
+
 def _split0(pl):
     out = []
     n = len(pl)
@@ -380,6 +394,7 @@ def _split0(pl):
             t = p[1] / (p[1] - q[1])
             out.append((p[0] + (q[0] - p[0]) * t, 0.0))
     return out
+
 
 def render_page(font, metrics, page, S=1024, k=None, pad=PAD_EM, stats=None, tick=None):
     W, H = S if isinstance(S, tuple) else (S, S)
@@ -452,6 +467,7 @@ def render_page(font, metrics, page, S=1024, k=None, pad=PAD_EM, stats=None, tic
                     A[do + x] = v
     return A
 
+
 def _mips(alpha, W, H, nlevels=None):
     out = [bytes(alpha)]
     cur = bytes(alpha)
@@ -474,6 +490,7 @@ def _mips(alpha, W, H, nlevels=None):
         w, h = nw, nh
     return out
 
+
 def _rgba(alpha):
     n = len(alpha)
     o = bytearray(n * 4)
@@ -483,6 +500,7 @@ def _rgba(alpha):
     o[3::4] = alpha
     return bytes(o)
 
+
 def _dfd(premult=False):
     sm = []
     for ch, bit in ((0, 0), (1, 8), (2, 16), (15, 24)):
@@ -491,6 +509,7 @@ def _dfd(premult=False):
     w2 = 1 | (1 << 8) | (2 << 16) | ((1 if premult else 0) << 24)
     body = pack('<IIIIII', 0, 2 | (88 << 16), w2, 0, 4, 0) + b''.join(sm)
     return pack('<I', 4 + len(body)) + body
+
 
 def _pack_ktx2(levels, W, H, vk, dfd, pad_to=None):
     nl = len(levels)
@@ -503,7 +522,7 @@ def _pack_ktx2(levels, W, H, vk, dfd, pad_to=None):
         off += (len(lv) + 3) & ~3
     offs = offs[::-1]
     hdr = pack('<IIIIIIIIIIIIIQQ', vk, 1, W, H, 0, 0, 1, nl, 0,
-                      dfd_off, len(dfd), 0, 0, 0, 0)
+               dfd_off, len(dfd), 0, 0, 0, 0)
     idx = b''.join(pack('<QQQ', offs[i], len(levels[i]), len(levels[i]))
                    for i in range(nl))
     buf = bytearray(b'\xabKTX 20\xbb\r\n\x1a\n' + hdr + idx + dfd)
@@ -516,10 +535,12 @@ def _pack_ktx2(levels, W, H, vk, dfd, pad_to=None):
         buf.extend(b'\0' * (pad_to - len(buf)))
     return bytes(buf)
 
+
 def write_ktx2(alpha, S, premult=False, pad_to=None, nlevels=None):
     W, H = S if isinstance(S, tuple) else (S, S)
     levels = [_rgba(m) for m in _mips(alpha, W, H, nlevels)]
     return _pack_ktx2(levels, W, H, 43, _dfd(premult), pad_to)
+
 
 ASTC_VK = {158: (4, 4), 160: (5, 4), 162: (5, 5), 164: (6, 5), 166: (6, 6),
            168: (8, 5), 170: (8, 6), 172: (8, 8), 174: (10, 5), 176: (10, 6),
@@ -528,6 +549,7 @@ ASTC_VK = {158: (4, 4), 160: (5, 4), 162: (5, 5), 164: (6, 5), 166: (6, 6),
 _ASTC_LEVELS = [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32]
 
 _BM = None
+
 
 def _bm_decode(bm):
     if (bm & 0x1FF) == 0x1FC:
@@ -573,6 +595,7 @@ def _bm_decode(bm):
         return None
     return x, y, dual, q
 
+
 def _find_bm(bw, bh, wbits):
     global _BM
     if _BM is None:
@@ -583,12 +606,14 @@ def _find_bm(bw, bh, wbits):
                 _BM.setdefault((r[0], r[1], r[3]), bm)
     return _BM.get((bw, bh, _ASTC_LEVELS.index(1 << wbits)))
 
+
 def astc_wbits(bw, bh):
     n = bw * bh
     for b in (4, 3, 2, 1):
         if 24 <= n * b <= 79 and _find_bm(bw, bh, b) is not None:
             return b
     return None
+
 
 def astc_encode_level(data, w, h, bw, bh, wbits):
     bm = _find_bm(bw, bh, wbits)
@@ -638,11 +663,13 @@ def astc_encode_level(data, w, h, bw, bh, wbits):
             out += blk.to_bytes(16, 'little')
     return bytes(out)
 
+
 def _dfd_astc(bw, bh):
     sample = pack('<HBBIII', 0, 127, 0, 0, 0, 0xFFFFFFFF)
     body = pack('<IIIIII', 0, 2 | (40 << 16), 162 | (1 << 8) | (2 << 16),
-                       (bw - 1) | ((bh - 1) << 8), 16, 0) + sample
+                (bw - 1) | ((bh - 1) << 8), 16, 0) + sample
     return pack('<I', 4 + len(body)) + body
+
 
 def astc_size(W, H, vk, nlevels):
     bw, bh = ASTC_VK[vk]
@@ -651,6 +678,7 @@ def astc_size(W, H, vk, nlevels):
         t += -(-w // bw) * -(-h // bh) * 16
         w, h = max(1, w // 2), max(1, h // 2)
     return 12 + 68 + 24 * nlevels + 44 + t
+
 
 def write_ktx2_astc(alpha, S, vk, nlevels=None, pad_to=None):
     W, H = S if isinstance(S, tuple) else (S, S)
@@ -665,35 +693,47 @@ def write_ktx2_astc(alpha, S, vk, nlevels=None, pad_to=None):
         w, h = max(1, w // 2), max(1, h // 2)
     return _pack_ktx2(levels, W, H, vk, _dfd_astc(bw, bh), pad_to)
 
+
 BC7 = 146
 MOB = ('android', 'ios')
 WT = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
 NR = [min(range(16), key=lambda i: abs(WT[i] - w)) for w in range(65)]
 CL = sum(127 << 7 + 7 * i for i in range(6))
 B7C = {}
-plat = lambda: str(getattr(app.env, 'platform', 'unknown'))
-pvk = lambda i: i[0] if i else BC7 if tprof() == 'desktop_v1' and plat() not in MOB else 43
+def plat(): return str(getattr(app.env, 'platform', 'unknown'))
+def pvk(i): return i[0] if i else BC7 if tprof() == 'desktop_v1' and plat() not in MOB else 43
+
 
 def tprof():
-    try: return preferred_texture_profile()
-    except Exception: return 'fallback_v1'
+    try:
+        return preferred_texture_profile()
+    except Exception:
+        return 'fallback_v1'
+
 
 def b7p(a, b, x):
-    if x[0] > 7: a, b, x = b, a, [15 - i for i in x]
+    if x[0] > 7:
+        a, b, x = b, a, [15 - i for i in x]
     v = 64 | CL | a >> 1 << 49 | b >> 1 << 56 | (a & 1) << 63 | (b & 1) << 64 | x[0] << 65
-    for i, q in enumerate(x[1:]): v |= q << 68 + 4 * i
+    for i, q in enumerate(x[1:]):
+        v |= q << 68 + 4 * i
     return v.to_bytes(16, 'little')
 
+
 def b7k(v):
-    if v not in B7C: B7C[v] = b7p(v & ~1, v | 1, [15 if v & 1 else 0] * 16)
+    if v not in B7C:
+        B7C[v] = b7p(v & ~1, v | 1, [15 if v & 1 else 0] * 16)
     return B7C[v]
+
 
 def b7b(v):
     lo, hi = min(v), max(v)
-    if lo == hi: return b7k(lo)
+    if lo == hi:
+        return b7k(lo)
     a, b = lo & ~1, hi | 1
     d = b - a
     return b7p(a, b, [NR[min(64, ((q - a) * 64 + d // 2) // d)] for q in v])
+
 
 def bc7_encode_level(data, w, h):
     nx = -(-w // 4)
@@ -708,25 +748,33 @@ def bc7_encode_level(data, w, h):
             out += b7b(b''.join([r[x:x + 4] + r[-1:] * max(0, x + 4 - w) for r in rows]))
     return bytes(out)
 
+
 def dfd7():
-    b = pack('<IIIIII', 0, 2 | 40 << 16, 134 | 1 << 8 | 2 << 16, 3 | 3 << 8, 16, 0) + pack('<HBBIII', 0, 127, 0, 0, 0, 0xFFFFFFFF)
+    b = pack('<IIIIII', 0, 2 | 40 << 16, 134 | 1 << 8 | 2 << 16, 3 | 3 <<
+             8, 16, 0) + pack('<HBBIII', 0, 127, 0, 0, 0, 0xFFFFFFFF)
     return pack('<I', 4 + len(b)) + b
+
 
 def bc7_size(W, H, n):
     t = 0
-    for i in range(n): t += -(-max(1, W >> i) // 4) * -(-max(1, H >> i) // 4) * 16
+    for i in range(n):
+        t += -(-max(1, W >> i) // 4) * -(-max(1, H >> i) // 4) * 16
     return 12 + 68 + 24 * n + 44 + t
+
 
 def write_ktx2_bc7(alpha, S, nlevels=None, pad_to=None):
     W, H = S if isinstance(S, tuple) else (S, S)
-    lv = [bc7_encode_level(m, max(1, W >> i), max(1, H >> i)) for i, m in enumerate(_mips(alpha, W, H, nlevels))]
+    lv = [bc7_encode_level(m, max(1, W >> i), max(1, H >> i))
+          for i, m in enumerate(_mips(alpha, W, H, nlevels))]
     return _pack_ktx2(lv, W, H, BC7, dfd7(), pad_to)
+
 
 def ktx2_info(blob):
     if len(blob) < 80 or blob[:12] != b'\xabKTX 20\xbb\r\n\x1a\n':
         return None
     vk, ts, w, h, dpt, lay, face, nl = unpack('<IIIIIIII', blob[12:44])
     return vk, w, h, nl
+
 
 def ktx2_size(S):
     lv, w = [], S
@@ -2029,12 +2077,16 @@ _METRICS = '''
 -0.0296356864 -0.0959838703 0.47265625 0.564373076 0.631769538 0.00499999989 0.324880004 0.0563100018 0.267450005
 '''
 
+
 def load_metrics():
-    pages = [[[float(x) for x in r.split()] for r in p.split('\n')] for p in _METRICS.strip().split('\n\n')]
+    pages = [[[float(x) for x in r.split()] for r in p.split('\n')]
+             for p in _METRICS.strip().split('\n\n')]
     return Metrics(dict(enumerate(pages)))
+
 
 def _ctx():
     return app.assets
+
 
 def _font_entries(text):
     A = _ctx()
@@ -2076,6 +2128,7 @@ def _font_entries(text):
                 out.setdefault(int(m.group(1)), {}).setdefault(
                     comp['h'], (comp['s'], src, apv, coord, path))
     return out
+
 
 def _build_blob(font, M, page, canon, info, cache, tick=None):
     vk = pvk(info)
@@ -2120,7 +2173,9 @@ def _build_blob(font, M, page, canon, info, cache, tick=None):
     assert len(blob) == canon
     return blob, what
 
-cdir = lambda: join(app.env.cache_directory, 'FontMan')
+
+def cdir(): return join(app.env.cache_directory, 'FontMan')
+
 
 def wr(dest, data):
     makedirs(dirname(dest), exist_ok=True)
@@ -2129,12 +2184,14 @@ def wr(dest, data):
         f.write(data)
     mv(tmp, dest)
 
+
 def blob_state(h):
     p = _ctx()._writable_blob_path(h)
     if not isfile(p):
         return 'orig'
     with open(p, 'rb') as f:
         return 'orig' if sha256(f.read()).hexdigest() == h else 'custom'
+
 
 def font_jobs(mt):
     ents = _font_entries(mt)
@@ -2144,20 +2201,28 @@ def font_jobs(mt):
             jobs.setdefault(h, (n, v))
     return jobs
 
+
 def font_state(mt):
     jobs = font_jobs(mt)
     return dict(total=len(jobs), bad=sum(blob_state(h) == 'custom' for h in jobs))
 
+
 FMT = {}
+
 
 def fmt_io(w=0):
     f = join(cdir(), 'formats.json')
     if w:
-        try: wr(f, dumps(FMT).encode())
-        except Exception: pass
+        try:
+            wr(f, dumps(FMT).encode())
+        except Exception:
+            pass
     elif isfile(f) and not FMT:
-        try: FMT.update(load(open(f)))
-        except Exception: pass
+        try:
+            FMT.update(load(open(f)))
+        except Exception:
+            pass
+
 
 def orig_info(h):
     fmt_io()
@@ -2177,6 +2242,7 @@ def orig_info(h):
             fmt_io(1)
         return i
     return tuple(FMT[h]) if h in FMT else None
+
 
 def install(fp, ents, log=print, pg=lambda f: 0, chk=lambda: 0):
     if not ents:
@@ -2207,33 +2273,49 @@ def install(fp, ents, log=print, pg=lambda f: 0, chk=lambda: 0):
     log(f'Wrote {wrote} blobs in {time() - t0:.0f}s')
     return wrote
 
-cs = lambda c: c.value
-_snake = lambda n: sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', n).lower()
+
+def cs(c): return c.value
+def _snake(n): return sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', n).lower()
+
+
 def _find(kind, name):
     n = _snake(splitext(name)[0])
     for w in (_CMA, _UIA, _CLA):
         g = getattr(w, kind, None)
         h = getattr(g, n, None) if g is not None else None
-        if h is not None and callable(getattr(h, 'get', None)): return h
+        if h is not None and callable(getattr(h, 'get', None)):
+            return h
+
+
 def gt(n):
     h = _find('textures', n)
-    if h is None: raise KeyError(f'No texture asset named {n!r}')
+    if h is None:
+        raise KeyError(f'No texture asset named {n!r}')
     return h.get()
+
+
 def gs(n):
     h = _find('audio', n)
-    if h is None: raise KeyError(f'No sound asset named {n!r}')
+    if h is None:
+        raise KeyError(f'No sound asset named {n!r}')
     return h.get()
+
+
 def snd(n, d=0.16):
     l = gs(n)
     l.play()
     d and teck(d, l.stop)
     return l
 
+
 def var(k, v=None):
-    c = app.config; k = 'fnm_' + k
-    if v is None: return c.get(k)
+    c = app.config
+    k = 'fnm_' + k
+    if v is None:
+        return c.get(k)
     c[k] = v
     c.commit()
+
 
 UA = {'User-Agent': 'FontMan/' + __version__}
 SRC = [
@@ -2248,11 +2330,16 @@ SRC = [
 ] + [dict(r='google/fonts', p='ofl/' + _, f='HEAD') for _ in (
     'pressstart2p', 'lobster', 'vt323', 'bangers', 'silkscreen', 'pacifico', 'anton', 'creepster'
 )]
-nm = lambda s: s['r'] + ('/' + s['p'] if s['p'] else '') + ('@' + s['f'] if s['f'] != 'HEAD' else '')
-allsrc = lambda: SRC + list(var('src') or [])
-slug = lambda s: sub(r'[^\w.\-]+', '_', s)
+def nm(s): return s['r'] + ('/' + s['p'] if s['p'] else '') + \
+    ('@' + s['f'] if s['f'] != 'HEAD' else '')
+
+
+def allsrc(): return SRC + list(var('src') or [])
+def slug(s): return sub(r'[^\w.\-]+', '_', s)
+
 
 def sfile(src): return join(cdir(), 'sources', slug(nm(src)) + '.json')
+
 
 def cget(src):
     try:
@@ -2262,15 +2349,21 @@ def cget(src):
     except Exception:
         return None
 
+
 def cput(src, its):
     wr(sfile(src), dumps(dict(t=time(), it=its)).encode())
 
+
 def cdel(src):
-    try: remove(sfile(src))
-    except OSError: pass
+    try:
+        remove(sfile(src))
+    except OSError:
+        pass
+
 
 def tfile(src, it):
     return join(cdir(), 'fonts', slug(src['r'].replace('/', '-') + '-' + it['p'].replace('/', '-')))
+
 
 def tpurge(src):
     d = join(cdir(), 'fonts')
@@ -2278,15 +2371,21 @@ def tpurge(src):
     try:
         for f in listdir(d):
             if f.startswith(p):
-                try: remove(join(d, f))
-                except OSError: pass
-    except OSError: pass
+                try:
+                    remove(join(d, f))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
 
 def ago(t):
     s = max(0, int(time() - t))
     for n, u in ((86400, 'd'), (3600, 'h'), (60, 'm')):
-        if s >= n: return f'{s // n}{u} ago'
+        if s >= n:
+            return f'{s // n}{u} ago'
     return 'just now'
+
 
 def parse(t):
     t = t.strip().rstrip('/')
@@ -2294,31 +2393,44 @@ def parse(t):
         o, r, f, p = m.groups()
         return dict(r=f'{o}/{r}', p=(p or '').strip('/'), f=f or 'HEAD')
     f = 'HEAD'
-    if '@' in t: t, f = t.rsplit('@', 1)
+    if '@' in t:
+        t, f = t.rsplit('@', 1)
     q = [_ for _ in t.split('/') if _]
     q = [_.removesuffix('.git') if i == 1 else _ for i, _ in enumerate(q)]
-    if len(q) < 2 or not all(fullmatch(r'[\w.\-]+', _) for _ in q[:2]): return None
+    if len(q) < 2 or not all(fullmatch(r'[\w.\-]+', _) for _ in q[:2]):
+        return None
     return dict(r='/'.join(q[:2]), p='/'.join(q[2:]), f=f.strip() or 'HEAD')
 
-class Stop(Exception): pass
+
+class Stop(Exception):
+    pass
+
 
 def rld(pull=False):
     def go():
-        try: reload_changed_media and reload_changed_media()
-        except Exception: pass
+        try:
+            reload_changed_media and reload_changed_media()
+        except Exception:
+            pass
         reload_media and teck(1.5, reload_media)
-    if not (pull and builtin_asset_package_apvernums): return go()
+    if not (pull and builtin_asset_package_apvernums):
+        return go()
+
     async def fetch():
         try:
             nums = builtin_asset_package_apvernums()
-            for n in nums: app.assets._settled_coords.pop(n, None)
+            for n in nums:
+                app.assets._settled_coords.pop(n, None)
             await app.assets.resolve(nums, allow_downloads=True, label='fontman reset')
         except Exception as e:
             SM(f'Asset pull failed: {e}', color=(1, 0.3, 0.3))
             return
         go()
-    try: app.create_async_task(fetch(), name='fontman asset pull')
-    except Exception: go()
+    try:
+        app.create_async_task(fetch(), name='fontman asset pull')
+    except Exception:
+        go()
+
 
 class Task:
     def __init__(s):
@@ -2329,16 +2441,22 @@ class Task:
         s.cur = None
         s.out = None
         s.rl = 0
+
     def log(s, *a): s.l.append(' '.join(map(str, a)))
     def pg(s, f): s.p = None if f is None else max(s.p or 0, min(1.0, f))
+
     def chk(s):
-        if s.stop: raise Stop
+        if s.stop:
+            raise Stop
+
 
 def get(u, t=None, pg=None):
-    try: r = urlopen(Request(u, headers=UA), timeout=30)
+    try:
+        r = urlopen(Request(u, headers=UA), timeout=30)
     except HTTPError as e:
         if e.code == 403 and e.headers.get('x-ratelimit-remaining') == '0':
-            raise RuntimeError('GitHub rate limit hit, resets ' + strftime('%H:%M', localtime(int(e.headers.get('x-ratelimit-reset', 0)))))
+            raise RuntimeError('GitHub rate limit hit, resets ' + strftime('%H:%M',
+                               localtime(int(e.headers.get('x-ratelimit-reset', 0)))))
         raise
     with r:
         n = int(r.headers.get('Content-Length') or 0)
@@ -2348,6 +2466,7 @@ def get(u, t=None, pg=None):
             b += c
             pg and pg(len(b) / n if n else None)
     return bytes(b)
+
 
 def fetch_list(t, src):
     o, r = src['r'].split('/')
@@ -2360,14 +2479,19 @@ def fetch_list(t, src):
             d = loads(get(u, t))
             rel = bool(p) and tr != f
             break
-        except HTTPError as e: t.log(f'HTTP {e.code}')
-    if not d: raise RuntimeError('Could not list ' + nm(src))
+        except HTTPError as e:
+            t.log(f'HTTP {e.code}')
+    if not d:
+        raise RuntimeError('Could not list ' + nm(src))
     its = []
     for e in d['tree']:
         q = e['path']
-        if e['type'] != 'blob' or not q.lower().endswith('.ttf'): continue
-        if rel: q = p + '/' + q
-        elif p and not q.startswith(p + '/'): continue
+        if e['type'] != 'blob' or not q.lower().endswith('.ttf'):
+            continue
+        if rel:
+            q = p + '/' + q
+        elif p and not q.startswith(p + '/'):
+            continue
         its.append(dict(p=q, s=e.get('size', 0)))
     d.get('truncated') and t.log('List truncated, add a narrower source')
     its.sort(key=lambda i: i['p'].lower())
@@ -2376,10 +2500,12 @@ def fetch_list(t, src):
     t.log(f'Cached {len(its)} font' + 's' * (len(its) != 1))
     return its
 
+
 def do_list(t, src):
     its = fetch_list(t, src)
     t.ok = True
     return f'{len(its)} fonts cached'
+
 
 def do_list_all(t, todo):
     good = bad = 0
@@ -2389,14 +2515,17 @@ def do_list_all(t, todo):
         try:
             fetch_list(t, src)
             good += 1
-        except Stop: raise
+        except Stop:
+            raise
         except Exception as e:
             bad += 1
             t.log(f'  failed: {e}')
-            if 'rate limit' in str(e): break
+            if 'rate limit' in str(e):
+                break
         t.pg((i + 1) / len(todo))
     t.ok = good > 0
     return f'{good} cached' + (f', {bad} failed' if bad else '')
+
 
 def do_apply(t, src, it, mt):
     fn = basename(it['p'])
@@ -2414,24 +2543,30 @@ def do_apply(t, src, it, mt):
     t.log(f'Found {sum(len(v) for v in ents.values())} font blobs in {len(ents)} pages')
     try:
         install(dst, ents, t.log, lambda f: t.pg(0.1 + f * 0.9), t.chk)
-    except Stop: raise
+    except Stop:
+        raise
     except Exception:
-        try: remove(dst)
-        except OSError: pass
+        try:
+            remove(dst)
+        except OSError:
+            pass
         raise
     t.cur = dict(n=fn, r=nm(src))
     t.ok = t.rl = True
     return f'Installed {fn}. Reloading fonts...'
 
+
 def do_reset(t, mt):
     A = _ctx()
     jobs = font_jobs(mt)
-    if not jobs: raise RuntimeError('Game font pages not found (needs 1.8)')
+    if not jobs:
+        raise RuntimeError('Game font pages not found (needs 1.8)')
     t.log(f'Checking {len(jobs)} font files')
     bad = []
     for i, (h, (n, v)) in enumerate(jobs.items()):
         t.chk()
-        if blob_state(h) == 'custom': bad.append((h, v[0]))
+        if blob_state(h) == 'custom':
+            bad.append((h, v[0]))
         t.pg((i + 1) / len(jobs) * 0.5)
     t.cur = {}
     if not bad:
@@ -2441,27 +2576,32 @@ def do_reset(t, mt):
     for i, (h, canon) in enumerate(bad):
         t.chk()
         remove(A._writable_blob_path(h))
-        t.log(f'Dropped {h[:8]}, ' + ('bundled copy takes over' if bundled_cas_blob_size(h) == canon else 'game re-downloads it'))
+        t.log(f'Dropped {h[:8]}, ' + ('bundled copy takes over' if bundled_cas_blob_size(h)
+              == canon else 'game re-downloads it'))
         t.pg(0.5 + (i + 1) / len(bad) * 0.5)
     t.ok = True
     t.rl = 2
     return f'Reset {len(bad)} files. Pulling assets, reloading fonts...'
 
 
-
 class Widget:
     def __init__(s):
         s.transitioning_out = False
+
     def __bool__(s):
         return s.root.exists() and (not getattr(s.parent, 'transitioning_out', False))
+
     def exists(s):
         return bool(s)
+
     @staticmethod
     def lerp(a, b, t):
         return a + (b - a) * t
+
     @staticmethod
     def ease_out(t):
         return 1 - (1 - t) ** 3
+
 
 class Button(Widget):
     def __init__(s, parent, size=(200, 60), position=(0, 0), label='', border_ratio=(0.07, 0.13), color=(0, 0, 0), textcolor=(1, 1, 1), on_activate_call=None, border_color=None):
@@ -2482,10 +2622,14 @@ class Button(Widget):
         s.button_size = (bx, by)
         s.pad = (pad_x, pad_y)
         s.root = cw(parent=parent, size=size, position=position, background=False)
-        s.border = iw(parent=s.root, size=size, position=(0, 0), texture=gt('white'), color=s.border_color)
-        s.button = buw(parent=s.root, size=s.button_size, position=(pad_x, pad_y), label=s.label, enable_sound=False, texture=gt('white'), color=s.color, textcolor=s.textcolor, on_activate_call=s.on_activate_call)
+        s.border = iw(parent=s.root, size=size, position=(0, 0),
+                      texture=gt('white'), color=s.border_color)
+        s.button = buw(parent=s.root, size=s.button_size, position=(pad_x, pad_y), label=s.label, enable_sound=False, texture=gt(
+            'white'), color=s.color, textcolor=s.textcolor, on_activate_call=s.on_activate_call)
+
     def delete(s):
         s.root.delete()
+
 
 class Toast(Widget):
     def __init__(s, parent, text='This is a toast!', duration=3, color=(0.0, 0.0, 0.0)):
@@ -2511,28 +2655,37 @@ class Toast(Widget):
         s.root_x = base_x + (virt[0] - width) / 2
         s.root_y = -virt[1] / 2 + pize[1] / 2 - cent[1]
         s.root = cw(parent=parent, size=size, position=(s.root_x, s.root_y), background=False)
-        s.cap_l = iw(parent=s.root, texture=gt('circle'), position=(0, 0), size=(height, height), color=s.color, opacity=0.0)
-        s.cap_r = iw(parent=s.root, texture=gt('circle'), position=(width - height, 0), size=(height, height), color=s.color, opacity=0.0)
-        s.body_widget_bg = iw(parent=s.root, texture=gt('white'), color=s.color, position=(height / 2, 0), size=(width - height, height), opacity=0.0)
+        s.cap_l = iw(parent=s.root, texture=gt('circle'), position=(
+            0, 0), size=(height, height), color=s.color, opacity=0.0)
+        s.cap_r = iw(parent=s.root, texture=gt('circle'), position=(
+            width - height, 0), size=(height, height), color=s.color, opacity=0.0)
+        s.body_widget_bg = iw(parent=s.root, texture=gt('white'), color=s.color, position=(
+            height / 2, 0), size=(width - height, height), opacity=0.0)
         s.text_col = (1, 1, 1)
-        s.text_widget = tw(parent=s.root, position=(0, 0), size=size, text=text, h_align='center', v_align='center', maxwidth=max(1.0, width - pad_x * 2), color=(*s.text_col, 0.0))
+        s.text_widget = tw(parent=s.root, position=(0, 0), size=size, text=text, h_align='center',
+                           v_align='center', maxwidth=max(1.0, width - pad_x * 2), color=(*s.text_col, 0.0))
         s.life_timer = tuck(0.01, lambda: not s and s.delete(), repeat=True)
         s.anim_finish = s.standby
         s.anim_in()
+
     def anim_in(s):
         s.anim_start = 0.0
         s.anim_end = 1.0
         s.anim_fire()
+
     def standby(s):
         s.anim_timer = tuck(s.duration, s.dismiss)
+
     def anim_out(s):
         s.anim_start = 1.0
         s.anim_end = 0.0
         s.anim_fire()
+
     def anim_fire(s):
         s.anim_duration = 10
         s.anim_indx = 0
         s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+
     def anim_step(s):
         if not s:
             return
@@ -2546,21 +2699,25 @@ class Toast(Widget):
         eased_t = s.ease_out(t)
         value = s.lerp(s.anim_start, s.anim_end, eased_t)
         s.anim_apply(value)
+
     def anim_apply(s, t):
         iw(s.cap_l, opacity=t)
         iw(s.cap_r, opacity=t)
         iw(s.body_widget_bg, opacity=t)
         tw(s.text_widget, color=(*s.text_col, t))
+
     def dismiss(s):
         if s.transitioning_out:
             return
         s.transitioning_out = True
         s.anim_finish = s.delete
         s.anim_out()
+
     def delete(s):
         s.anim_timer = None
         s.life_timer = None
         s.root.delete()
+
 
 class Switch(Widget):
     def __init__(s, parent, size=(80, 50), position=(0, 0), value=False, color=(0, 0, 0), on_value_change=None):
@@ -2576,14 +2733,19 @@ class Switch(Widget):
         s.root = cw(parent=parent, size=size, background=False, position=position)
         col = s.color
         iw(parent=s.root, texture=gt('circle'), position=(0, 0), size=(size[1], size[1]), color=col)
-        iw(parent=s.root, texture=gt('circle'), position=(size[0] - size[1], 0), size=(size[1], size[1]), color=col)
-        iw(parent=s.root, texture=gt('white'), color=col, position=(size[1] / 2, s.bleed), size=(size[0] - size[1], size[1] - s.bleed * 2.0))
+        iw(parent=s.root, texture=gt('circle'), position=(
+            size[0] - size[1], 0), size=(size[1], size[1]), color=col)
+        iw(parent=s.root, texture=gt('white'), color=col, position=(
+            size[1] / 2, s.bleed), size=(size[0] - size[1], size[1] - s.bleed * 2.0))
         s.wear()
-        s.button = buw(parent=s.root, texture=gt('empty'), enable_sound=False, label='', size=size, position=(0, 0), on_activate_call=s.toggle)
+        s.button = buw(parent=s.root, texture=gt('empty'), enable_sound=False,
+                       label='', size=size, position=(0, 0), on_activate_call=s.toggle)
         s.anim_timer = None
+
     @staticmethod
     def lerp_col(a, b, t):
         return tuple((Widget.lerp(a[i], b[i], t) for i in range(3)))
+
     def toggle(s):
         snd('deek')
         s.value = not s.value
@@ -2592,10 +2754,12 @@ class Switch(Widget):
         s.anim_fire()
         if s.on_value_change:
             s.on_value_change(s.value)
+
     def anim_fire(s):
         s.anim_duration = 20
         s.anim_indx = 0
         s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+
     def anim_step(s):
         if not s:
             return
@@ -2609,8 +2773,10 @@ class Switch(Widget):
         eased_t = s.ease_out(t)
         s.anim_t = s.lerp(s.anim_start, s.anim_end, eased_t)
         s.anim_apply()
+
     def anim_apply(s):
         s.wiggle()
+
     def wear(s):
         pize = s.size
         s.track_off_col = (0.15, 0.15, 0.15)
@@ -2621,9 +2787,12 @@ class Switch(Widget):
         chunk_h = pize[1] - rim * 2
         bar_w = pize[0] - pize[1]
         juice = s.lerp_col(s.track_off_col, s.track_on_col, s.anim_t)
-        s.capsule_l = iw(parent=s.root, texture=gt('circle'), position=(rim, rim), size=(chunk_h, chunk_h), color=juice)
-        s.capsule_r = iw(parent=s.root, texture=gt('circle'), position=(pize[0] - pize[1] + rim, rim), size=(chunk_h, chunk_h), color=juice)
-        s.capsule_bar = iw(parent=s.root, texture=gt('white'), color=juice, position=(pize[1] / 2, rim + s.bg_bleed), size=(bar_w, chunk_h - s.bg_bleed * 2.0))
+        s.capsule_l = iw(parent=s.root, texture=gt('circle'), position=(
+            rim, rim), size=(chunk_h, chunk_h), color=juice)
+        s.capsule_r = iw(parent=s.root, texture=gt('circle'), position=(
+            pize[0] - pize[1] + rim, rim), size=(chunk_h, chunk_h), color=juice)
+        s.capsule_bar = iw(parent=s.root, texture=gt('white'), color=juice, position=(
+            pize[1] / 2, rim + s.bg_bleed), size=(bar_w, chunk_h - s.bg_bleed * 2.0))
         squirt_lo = 0.55
         squirt_hi = 0.82
         gap_lo = pize[1] * 0.12
@@ -2636,7 +2805,8 @@ class Switch(Widget):
         nub_x = s.lerp(s.nub_lo_x, s.nub_hi_x, s.anim_t)
         nub_y = (pize[1] - blob_size) / 2
         blob = s.lerp_col(s.thumb_off_col, s.thumb_on_col, s.anim_t)
-        s.thumb = iw(parent=s.root, texture=gt('circle'), position=(nub_x, nub_y), size=(blob_size, blob_size), color=blob)
+        s.thumb = iw(parent=s.root, texture=gt('circle'), position=(
+            nub_x, nub_y), size=(blob_size, blob_size), color=blob)
         n = 80
         pts = [(0.3, 0.5), (0.42, 0.38), (0.66, 0.62)]
         dot = blob_size * 0.06
@@ -2653,8 +2823,10 @@ class Switch(Widget):
             py = s.lerp(a[1], b[1], f)
             dx = nub_x + (px + off_x) * blob_size - dot / 2
             dy = nub_y + (py + off_y) * blob_size - dot / 2
-            d = iw(parent=s.root, texture=gt('circle'), position=(dx, dy), size=(dot, dot), color=juice, opacity=s.anim_t)
+            d = iw(parent=s.root, texture=gt('circle'), position=(
+                dx, dy), size=(dot, dot), color=juice, opacity=s.anim_t)
             s.dots.append(d)
+
     def wiggle(s):
         pize = s.size
         juice = s.lerp_col(s.track_off_col, s.track_on_col, s.anim_t)
@@ -2683,6 +2855,7 @@ class Switch(Widget):
             dy = nub_y + (py + off_y) * blob_size - dot / 2
             iw(s.dots[i], position=(dx, dy), size=(dot, dot), color=juice, opacity=s.anim_t)
 
+
 class ProgressBar(Widget):
     def __init__(s, parent, size=(400, 20), position=(0, 0), value=0.0, indeterminate=False, color=(1, 1, 1)):
         super().__init__()
@@ -2694,37 +2867,50 @@ class ProgressBar(Widget):
         s.root = cw(parent=parent, size=size, background=False, position=position)
         pize = s.size
         border_col = (0.05, 0.05, 0.05)
-        iw(parent=s.root, texture=gt('circle'), position=(0, 0), size=(pize[1], pize[1]), color=border_col)
-        iw(parent=s.root, texture=gt('circle'), position=(pize[0] - pize[1], 0), size=(pize[1], pize[1]), color=border_col)
-        iw(parent=s.root, texture=gt('white'), color=border_col, position=(pize[1] / 2, 0), size=(pize[0] - pize[1], pize[1]))
+        iw(parent=s.root, texture=gt('circle'), position=(
+            0, 0), size=(pize[1], pize[1]), color=border_col)
+        iw(parent=s.root, texture=gt('circle'), position=(
+            pize[0] - pize[1], 0), size=(pize[1], pize[1]), color=border_col)
+        iw(parent=s.root, texture=gt('white'), color=border_col,
+           position=(pize[1] / 2, 0), size=(pize[0] - pize[1], pize[1]))
         rim = pize[1] * 0.12
         chunk = (pize[0] - rim * 2, pize[1] - rim * 2)
         chunk_y = rim
         empty_col = (0.55, 0.55, 0.55)
-        iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=empty_col)
-        iw(parent=s.root, texture=gt('circle'), position=(rim + chunk[0] - chunk[1], chunk_y), size=(chunk[1], chunk[1]), color=empty_col)
-        s.track = iw(parent=s.root, texture=gt('white'), color=empty_col, position=(rim + chunk[1] / 2, chunk_y), size=(chunk[0] - chunk[1], chunk[1]))
+        iw(parent=s.root, texture=gt('circle'), position=(
+            rim, chunk_y), size=(chunk[1], chunk[1]), color=empty_col)
+        iw(parent=s.root, texture=gt('circle'), position=(
+            rim + chunk[0] - chunk[1], chunk_y), size=(chunk[1], chunk[1]), color=empty_col)
+        s.track = iw(parent=s.root, texture=gt('white'), color=empty_col, position=(
+            rim + chunk[1] / 2, chunk_y), size=(chunk[0] - chunk[1], chunk[1]))
         s.rim = rim
         s.chunk = chunk
         s.chunk_y = chunk_y
-        s.cap_l = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=0.0 if s.indeterminate else 1.0)
+        s.cap_l = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(
+            chunk[1], chunk[1]), color=s.color, opacity=0.0 if s.indeterminate else 1.0)
         chunk_t = 0.0 if s.indeterminate else s.value
-        s.fill = iw(parent=s.root, texture=gt('white'), color=s.color, position=(rim + chunk[1] / 2, chunk_y), size=(max(0.0, chunk[0] * chunk_t - chunk[1] / 2), chunk[1]))
+        s.fill = iw(parent=s.root, texture=gt('white'), color=s.color, position=(
+            rim + chunk[1] / 2, chunk_y), size=(max(0.0, chunk[0] * chunk_t - chunk[1] / 2), chunk[1]))
         s.wave_l = None
         s.wave_r = None
         s.wave_h = None
         if s.indeterminate:
-            s.wave_l = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=1.0)
-            s.wave_r = iw(parent=s.root, texture=gt('circle'), position=(rim + chunk[0] - chunk[1], chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=0.0)
-            s.wave_h = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=0.0)
+            s.wave_l = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y),
+                          size=(chunk[1], chunk[1]), color=s.color, opacity=1.0)
+            s.wave_r = iw(parent=s.root, texture=gt('circle'), position=(
+                rim + chunk[0] - chunk[1], chunk_y), size=(chunk[1], chunk[1]), color=s.color, opacity=0.0)
+            s.wave_h = iw(parent=s.root, texture=gt('circle'), position=(rim, chunk_y),
+                          size=(chunk[1], chunk[1]), color=s.color, opacity=0.0)
         s.anim_timer = None
         if s.indeterminate:
             s.anim_indx = 0
             s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+
     def set_value(s, value):
         s.value = value
         chunk = s.chunk
         iw(s.fill, size=(max(0.0, chunk[0] * value - chunk[1] / 2), chunk[1]))
+
     def anim_step(s):
         if not s:
             return
@@ -2766,13 +2952,16 @@ class ProgressBar(Widget):
         iw(s.wave_r, position=(cap_x_merged, chunk_y), opacity=alpha)
         alpha_h = fade_t if w > 0.0 else 0.0
         iw(s.wave_h, position=(cap_h_x, chunk_y), opacity=alpha_h)
+
     def delete(s):
         s.anim_timer = None
         s.root.delete()
 
+
 class Dialog(Widget):
     BG_SCALE_MIN = 0.85
     BG_SCALE_MAX = 1.0
+
     def __init__(s, parent=None, title='Dialog', text='', action_label='OK', action_callback=None, cancel_label='Cancel', cancel_callback=None, color=(0.94, 0.94, 0.94)):
         pize = (420, 240)
         margin = 16
@@ -2786,65 +2975,82 @@ class Dialog(Widget):
         s.color = color
         s.root = cw(parent=s.parent, transition='none', size=pize, background=False)
         s.bg_pize = pize
-        s.bg_widget = iw(parent=s.root, texture=gt('white'), size=pize, position=(0, 0), color=s.color, opacity=0.0)
-        s.border_widget = iw(parent=s.root, texture=gt('white'), size=(pize[0] + 2, pize[1] + 2), position=(-1, -1), color=(0.6, 0.6, 0.6), opacity=0.0)
-        s.border_fill_widget = iw(parent=s.root, texture=gt('white'), size=pize, position=(0, 0), color=s.color, opacity=0.0)
+        s.bg_widget = iw(parent=s.root, texture=gt('white'), size=pize,
+                         position=(0, 0), color=s.color, opacity=0.0)
+        s.border_widget = iw(parent=s.root, texture=gt('white'), size=(
+            pize[0] + 2, pize[1] + 2), position=(-1, -1), color=(0.6, 0.6, 0.6), opacity=0.0)
+        s.border_fill_widget = iw(parent=s.root, texture=gt(
+            'white'), size=pize, position=(0, 0), color=s.color, opacity=0.0)
         titlebar_y = pize[1] - titlebar_h
-        s.titlebar_widget = iw(parent=s.root, texture=gt('white'), size=(pize[0], titlebar_h), position=(0, titlebar_y), color=(0.88, 0.88, 0.88), opacity=0.0)
+        s.titlebar_widget = iw(parent=s.root, texture=gt('white'), size=(
+            pize[0], titlebar_h), position=(0, titlebar_y), color=(0.88, 0.88, 0.88), opacity=0.0)
         icon_head_x = margin * 0.5
         icon_head_y = titlebar_y + (titlebar_h - icon_size) / 2
-        s.icon_head_widget = iw(parent=s.root, texture=gt('white'), size=(icon_size, icon_size), position=(icon_head_x, icon_head_y), color=(0.5, 0.5, 0.5), opacity=0.0)
+        s.icon_head_widget = iw(parent=s.root, texture=gt('white'), size=(
+            icon_size, icon_size), position=(icon_head_x, icon_head_y), color=(0.5, 0.5, 0.5), opacity=0.0)
         eye_size = icon_size * 0.16
         eye_y = icon_head_y + icon_size * 0.58
         eye_l_x = icon_head_x + icon_size * 0.22
         eye_r_x = icon_head_x + icon_size * 0.62
-        s.icon_eye_l_widget = iw(parent=s.root, texture=gt('white'), size=(eye_size, eye_size), position=(eye_l_x, eye_y), color=s.color, opacity=0.0)
-        s.icon_eye_r_widget = iw(parent=s.root, texture=gt('white'), size=(eye_size, eye_size), position=(eye_r_x, eye_y), color=s.color, opacity=0.0)
+        s.icon_eye_l_widget = iw(parent=s.root, texture=gt('white'), size=(
+            eye_size, eye_size), position=(eye_l_x, eye_y), color=s.color, opacity=0.0)
+        s.icon_eye_r_widget = iw(parent=s.root, texture=gt('white'), size=(
+            eye_size, eye_size), position=(eye_r_x, eye_y), color=s.color, opacity=0.0)
         mouth_w = icon_size * 0.55
         mouth_h = icon_size * 0.09
         mouth_x = icon_head_x + (icon_size - mouth_w) / 2
         mouth_y = icon_head_y + icon_size * 0.2
-        s.icon_mouth_widget = iw(parent=s.root, texture=gt('white'), size=(mouth_w, mouth_h), position=(mouth_x, mouth_y), color=s.color, opacity=0.0)
+        s.icon_mouth_widget = iw(parent=s.root, texture=gt('white'), size=(
+            mouth_w, mouth_h), position=(mouth_x, mouth_y), color=s.color, opacity=0.0)
         title_x = icon_head_x * 2 + icon_size - margin
         title_w = pize[0] - title_x - margin - titlebar_h
         s.title_col = (0.1, 0.1, 0.1)
-        s.title_widget = tw(parent=s.root, position=(title_x, titlebar_y), size=(title_w, titlebar_h), text=title, v_align='center', maxwidth=title_w - 8, scale=0.85, color=(*s.title_col, 0.0))
+        s.title_widget = tw(parent=s.root, position=(title_x, titlebar_y), size=(
+            title_w, titlebar_h), text=title, v_align='center', maxwidth=title_w - 8, scale=0.85, color=(*s.title_col, 0.0))
         close_size = titlebar_h * 0.9
         close_inset = (titlebar_h - close_size) / 2
         s.close_textcol = (0.1, 0.1, 0.1)
-        s.close_btn = buw(parent=s.root, texture=gt('white'), color=(0.88, 0.88, 0.88), textcolor=(*s.close_textcol, 0.0), enable_sound=False, size=(close_size, close_size), position=(pize[0] - close_size - close_inset, titlebar_y + close_inset), label=SpecialChar.CLOSE.value, on_activate_call=s.dismiss, opacity=0.0)
+        s.close_btn = buw(parent=s.root, texture=gt('white'), color=(0.88, 0.88, 0.88), textcolor=(*s.close_textcol, 0.0), enable_sound=False, size=(close_size, close_size),
+                          position=(pize[0] - close_size - close_inset, titlebar_y + close_inset), label=SpecialChar.CLOSE.value, on_activate_call=s.dismiss, opacity=0.0)
         body_top = titlebar_y
         body_bottom = btn_size[1] + margin * 2
         s.body_col = (0.15, 0.15, 0.15)
-        s.body_widget = tw(parent=s.root, position=(margin, body_bottom), size=(pize[0] - margin * 2, body_top - body_bottom), text=text, h_align='left', v_align='center', maxwidth=pize[0] - margin * 2, color=(*s.body_col, 0.0))
+        s.body_widget = tw(parent=s.root, position=(margin, body_bottom), size=(
+            pize[0] - margin * 2, body_top - body_bottom), text=text, h_align='left', v_align='center', maxwidth=pize[0] - margin * 2, color=(*s.body_col, 0.0))
         btn_y = margin
         rip = pize[0] - margin
         s.cancel_btn = None
         if cancel_label:
             cancel_x = rip - btn_size[0]
             s.cancel_textcol = (1, 1, 1)
-            s.cancel_btn = buw(parent=s.root, texture=gt('white'), color=(0.45, 0.45, 0.45), textcolor=(*s.cancel_textcol, 0.0), enable_sound=False, size=btn_size, position=(cancel_x, btn_y), label=cancel_label, on_activate_call=CallPartial(s.press, cancel_callback), opacity=0.0)
+            s.cancel_btn = buw(parent=s.root, texture=gt('white'), color=(0.45, 0.45, 0.45), textcolor=(*s.cancel_textcol, 0.0), enable_sound=False,
+                               size=btn_size, position=(cancel_x, btn_y), label=cancel_label, on_activate_call=CallPartial(s.press, cancel_callback), opacity=0.0)
             action_x = cancel_x - btn_gap - btn_size[0]
         else:
             action_x = rip - btn_size[0]
         s.action_textcol = (1, 1, 1)
-        s.action_btn = buw(parent=s.root, texture=gt('white'), color=(0.0, 0.0, 0.0), textcolor=(*s.action_textcol, 0.0), enable_sound=False, size=btn_size, position=(action_x, btn_y), label=action_label, on_activate_call=CallPartial(s.press, action_callback), opacity=0.0)
+        s.action_btn = buw(parent=s.root, texture=gt('white'), color=(0.0, 0.0, 0.0), textcolor=(*s.action_textcol, 0.0), enable_sound=False,
+                           size=btn_size, position=(action_x, btn_y), label=action_label, on_activate_call=CallPartial(s.press, action_callback), opacity=0.0)
         s.life_timer = tuck(0.01, lambda: not s and s.delete(), repeat=True)
         s.anim_timer = None
         s.anim_in()
+
     def anim_in(s):
         s.anim_start = s.BG_SCALE_MIN
         s.anim_end = s.BG_SCALE_MAX
         s.anim_apply(s.anim_start)
         s.anim_fire()
+
     def anim_out(s):
         s.anim_start = s.BG_SCALE_MAX
         s.anim_end = s.BG_SCALE_MIN
         s.anim_fire()
+
     def anim_fire(s):
         s.anim_duration = 10
         s.anim_indx = 0
         s.anim_timer = tuck(1 / 60, s.anim_step, repeat=True)
+
     def anim_step(s):
         if not s.root.exists():
             s.anim_timer = None
@@ -2860,6 +3066,7 @@ class Dialog(Widget):
         eased_t = s.ease_out(t)
         value = s.lerp(s.anim_start, s.anim_end, eased_t)
         s.anim_apply(value)
+
     def anim_apply(s, t):
         scale_span = s.BG_SCALE_MAX - s.BG_SCALE_MIN
         fade_t = (t - s.BG_SCALE_MIN) / scale_span if scale_span else 1.0
@@ -2882,21 +3089,25 @@ class Dialog(Widget):
         if s.cancel_btn:
             buw(s.cancel_btn, opacity=fade_t, textcolor=(*s.cancel_textcol, fade_t))
         buw(s.action_btn, opacity=fade_t, textcolor=(*s.action_textcol, fade_t))
+
     def press(s, callback):
         snd('deek')
         if callback:
             callback()
         s.dismiss()
+
     def dismiss(s):
         if s.transitioning_out:
             return
         snd('deek')
         s.transitioning_out = True
         s.anim_out()
+
     def delete(s):
         s.anim_timer = None
         s.life_timer = None
         s.root.delete()
+
 
 class TextBox(Widget):
     def __init__(s, parent, text='', hint='Write Something...', position=(0, 0), size=(300, 40), scale=1.0, on_text_change=None):
@@ -2916,23 +3127,32 @@ class TextBox(Widget):
         clear_y = 6.0
         s.clear_sz = clear_sz
         s.max_text_w = clear_x - s.pad_left - 8.0
-        text_x = s.pad_left + (s.scale - 1.0) * (s.max_text_w / 2.0) if s.scale != 1.0 else s.pad_left
+        text_x = s.pad_left + (s.scale - 1.0) * (s.max_text_w /
+                                                 2.0) if s.scale != 1.0 else s.pad_left
         s.text_x = text_x
         cursor_h = size[1] * 0.52
         s.cursor_y = (size[1] - cursor_h) / 2.0
         s.cursor_h = cursor_h
         s.root = cw(parent=parent, size=size, background=False, position=position)
-        s.border = iw(parent=s.root, texture=gt('white'), size=size, position=(0, 0), color=(0.0, 0.0, 0.0))
-        s.bg = iw(parent=s.root, texture=gt('white'), size=(size[0] - s.border_thick * 2.0, size[1] - s.border_thick * 2.0), position=(s.border_thick, s.border_thick), color=(1.0, 1.0, 1.0))
-        s.button = buw(parent=s.root, texture=gt('empty'), enable_sound=False, label='', size=size, position=(0, 0), on_activate_call=s.press, on_select_call=s.focus)
+        s.border = iw(parent=s.root, texture=gt('white'), size=size,
+                      position=(0, 0), color=(0.0, 0.0, 0.0))
+        s.bg = iw(parent=s.root, texture=gt('white'), size=(
+            size[0] - s.border_thick * 2.0, size[1] - s.border_thick * 2.0), position=(s.border_thick, s.border_thick), color=(1.0, 1.0, 1.0))
+        s.button = buw(parent=s.root, texture=gt('empty'), enable_sound=False, label='',
+                       size=size, position=(0, 0), on_activate_call=s.press, on_select_call=s.focus)
         s.engine = tw(parent=s.root, size=(0, 0), position=(-999, -999), text=s.text, editable=True)
-        s.hint_widget = tw(parent=s.root, position=(s.text_x, 0), size=(s.max_text_w, size[1]), text=s.hint, v_align='center', h_align='left', scale=s.scale, color=(0.55, 0.55, 0.55, 0.0 if s.text else 0.5), maxwidth=s.max_text_w)
-        s.label_widget = tw(parent=s.root, position=(s.text_x, 0), size=(s.max_text_w, size[1]), text=s.text, v_align='center', h_align='left', scale=s.scale, color=(0.1, 0.1, 0.1), maxwidth=s.max_text_w)
-        s.blinker = iw(parent=s.root, texture=gt('white'), size=(1.8, s.cursor_h), position=(s.pad_left, s.cursor_y), color=(0.1, 0.1, 0.1), opacity=0.0)
-        s.clear_btn = buw(parent=s.root, texture=gt('white'), enable_sound=False, size=(clear_sz, clear_sz), position=(clear_x, clear_y), color=(0.88, 0.88, 0.88), textcolor=(0.45, 0.45, 0.45), label=SpecialChar.CLOSE.value, on_activate_call=s.clear)
+        s.hint_widget = tw(parent=s.root, position=(s.text_x, 0), size=(s.max_text_w, size[1]), text=s.hint, v_align='center', h_align='left', scale=s.scale, color=(
+            0.55, 0.55, 0.55, 0.0 if s.text else 0.5), maxwidth=s.max_text_w)
+        s.label_widget = tw(parent=s.root, position=(s.text_x, 0), size=(
+            s.max_text_w, size[1]), text=s.text, v_align='center', h_align='left', scale=s.scale, color=(0.1, 0.1, 0.1), maxwidth=s.max_text_w)
+        s.blinker = iw(parent=s.root, texture=gt('white'), size=(1.8, s.cursor_h),
+                       position=(s.pad_left, s.cursor_y), color=(0.1, 0.1, 0.1), opacity=0.0)
+        s.clear_btn = buw(parent=s.root, texture=gt('white'), enable_sound=False, size=(clear_sz, clear_sz), position=(
+            clear_x, clear_y), color=(0.88, 0.88, 0.88), textcolor=(0.45, 0.45, 0.45), label=SpecialChar.CLOSE.value, on_activate_call=s.clear)
         s.blink_timer = None
         s.update_blinker_pos()
         s.poll_timer = tuck(1 / 60, s.poll, repeat=True)
+
     def focus(s):
         if s.focused:
             return
@@ -2940,16 +3160,19 @@ class TextBox(Widget):
         tw(s.hint_widget, color=(0.55, 0.55, 0.55, 0.0))
         s.update_blinker_pos()
         s.reset_blink()
+
     def unfocus(s):
         if not s.focused:
             return
         s.focused = False
         s.stop_blink()
         tw(s.hint_widget, color=(0.55, 0.55, 0.55, 0.0 if s.text else 0.5))
+
     def press(s):
         snd('deek')
         s.engine.activate()
         s.focus()
+
     def clear(s):
         snd('deek')
         s.text = ''
@@ -2964,19 +3187,23 @@ class TextBox(Widget):
             s.stop_blink()
         if s.on_text_change:
             s.on_text_change('')
+
     def update_blinker_pos(s):
         text_w = gsw(s.text, suppress_warning=True) * s.scale if s.text else 0.0
         max_visual_w = s.max_text_w * s.scale
         cx = min(s.pad_left + text_w + 1.5, s.pad_left + max_visual_w)
         s.blinker.exists() and iw(s.blinker, position=(cx, s.cursor_y))
+
     def reset_blink(s):
         s.blink_state = True
         s.blinker.exists() and iw(s.blinker, opacity=1.0)
         s.blink_timer = tuck(0.45, s.toggle_blink, repeat=True)
+
     def stop_blink(s):
         s.blink_timer = None
         s.blink_state = False
         s.blinker.exists() and iw(s.blinker, opacity=0.0)
+
     def toggle_blink(s):
         if not s.root.exists() or getattr(s.parent, 'transitioning_out', False):
             s.stop_blink()
@@ -2986,6 +3213,7 @@ class TextBox(Widget):
             return
         s.blink_state = not s.blink_state
         iw(s.blinker, opacity=1.0 if s.blink_state else 0.0)
+
     def poll(s):
         if not s.root.exists() or getattr(s.parent, 'transitioning_out', False):
             s.poll_timer = None
@@ -3007,13 +3235,16 @@ class TextBox(Widget):
             if s.on_text_change:
                 s.on_text_change(s.text)
 
+
 PV_POOL = 1000
 PV_GUIDES = 40
 PV_STEPS = 8
 PV_HOLD = 16
 PV_PMAX = 44.0
-PV_SAMPLES = ('Hamburgefonstiv 0123', 'The quick brown fox', 'Pack my box with five', '!?@#$%&*()[]{}<>+=/')
+PV_SAMPLES = ('Hamburgefonstiv 0123', 'The quick brown fox',
+              'Pack my box with five', '!?@#$%&*()[]{}<>+=/')
 PCACHE = {}
+
 
 def _runs(rows, fw, fh):
     out, op = [], {}
@@ -3025,16 +3256,22 @@ def _runs(rows, fw, fh):
             while x < fw:
                 if r[x]:
                     x0 = x
-                    while x < fw and r[x]: x += 1
+                    while x < fw and r[x]:
+                        x += 1
                     cur.add((x0, x - x0))
-                else: x += 1
+                else:
+                    x += 1
         for k in list(op):
-            if k not in cur: out.append(tuple(op.pop(k)))
+            if k not in cur:
+                out.append(tuple(op.pop(k)))
         for k in cur:
-            if k in op: op[k][3] += 1
-            else: op[k] = [k[0], y, k[1], 1]
+            if k in op:
+                op[k][3] += 1
+            else:
+                op[k] = [k[0], y, k[1], 1]
     out.sort()
     return out
+
 
 def _layout(A, W, H, gl, P, top_u, bot_u):
     fw = int(ceil(sum(g[2] for _, g in gl) * P)) + 3
@@ -3052,12 +3289,14 @@ def _layout(A, W, H, gl, P, top_u, bot_u):
             cwp, chp = right - left, bot - top
             for j in range(dh):
                 y = dy0 + j
-                if not 0 <= y < fh: continue
+                if not 0 <= y < fh:
+                    continue
                 iy0 = int(top + j * chp / dh)
                 iy1 = max(iy0 + 1, int(ceil(top + (j + 1) * chp / dh)))
                 for i in range(dw):
                     x = dx0 + i
-                    if not 0 <= x < fw: continue
+                    if not 0 <= x < fw:
+                        continue
                     ix0 = int(left + i * cwp / dw)
                     ix1 = max(ix0 + 1, int(ceil(left + (i + 1) * cwp / dw)))
                     tot = n = 0
@@ -3066,7 +3305,8 @@ def _layout(A, W, H, gl, P, top_u, bot_u):
                         for xx in range(max(ix0, 0), min(ix1, W)):
                             tot += A[o + xx]
                             n += 1
-                    if n and tot / n >= 100: rows[y][x] = 1
+                    if n and tot / n >= 100:
+                        rows[y][x] = 1
         pen += adv * P
     ticks.append(int(round(pen)))
     guides = [(0, base, fw, 1)] + [(x, base - 2, 1, 9) for x in ticks]
@@ -3074,13 +3314,15 @@ def _layout(A, W, H, gl, P, top_u, bot_u):
         guides = guides[:1] + guides[1::max(1, len(guides) // (PV_GUIDES - 1) + 1)]
     return dict(w=fw, h=fh, runs=_runs(rows, fw, fh), g=guides[:PV_GUIDES])
 
+
 def build_frames(A, W, H, M, area):
     gm = dict(M.glyphs(0))
     aw, ah = area
     frames = []
     for text in PV_SAMPLES:
         gl = [(c, gm[ord(c)]) for c in text if ord(c) in gm]
-        if not gl: continue
+        if not gl:
+            continue
         ink = [g for _, g in gl if g[3] > 0 and g[4] > 0]
         top_u = max([g[1] + g[4] for g in ink] or [0.7])
         bot_u = min([g[1] for g in ink] or [-0.2])
@@ -3088,12 +3330,14 @@ def build_frames(A, W, H, M, area):
         P = min(PV_PMAX, (aw - 6) / max(adv, 0.1), (ah - 6) / max(top_u - bot_u, 0.1))
         while True:
             fr = _layout(A, W, H, gl, P, top_u, bot_u)
-            if len(fr['runs']) <= PV_POOL or P < 6: break
+            if len(fr['runs']) <= PV_POOL or P < 6:
+                break
             P *= 0.85
         fr['runs'] = fr['runs'][:PV_POOL]
         fr['t'] = text
         frames.append(fr)
     return frames
+
 
 def do_preview(t, src, it, area):
     fn = basename(it['p'])
@@ -3107,11 +3351,15 @@ def do_preview(t, src, it, area):
         wr(dst, b)
     t.pg(0.15)
     t.chk()
-    try: font = TTF(open(dst, 'rb').read())
-    except Stop: raise
+    try:
+        font = TTF(open(dst, 'rb').read())
+    except Stop:
+        raise
     except Exception:
-        try: remove(dst)
-        except OSError: pass
+        try:
+            remove(dst)
+        except OSError:
+            pass
         raise
     t.log(f'Rendering {fn}')
     M = load_metrics()
@@ -3139,25 +3387,30 @@ class C:
     BAD = (1, 0.5, 0.5)
     GOOD = (0.5, 1, 0.5)
 
+
 TH = 38
 SHRINK = 0.78
 BORDER_X = 0.10
+
 
 def txt(p, text, x, y, w, h, scale=1.0, align='left', color=C.TXT, v='center', **k):
     ox = {'left': 1, 'right': -1}.get(align, 0) * (scale - 1) * w / 2
     return tw(parent=p, text=text, position=(x + ox, y), size=(w, h), scale=scale,
               h_align=align, v_align=v, maxwidth=max(1.0, w), color=color, **k)
 
+
 def rect(p, x, y, w, h, c, o=1.0):
     return iw(parent=p, texture=gt('white'), position=(x, y), size=(w, h), color=c, opacity=o)
+
 
 def button(p, label, oac, x, y, slot, h, color=C.BTN, border=C.LINE, scale=0.8):
     w = slot * SHRINK
     b = Button(parent=p, size=(w, h), position=(x + (slot - w) / 2, y), label=label,
-                  color=color, textcolor=C.TXT, border_color=border, on_activate_call=oac,
-                  border_ratio=(BORDER_X, 0.13))
+               color=color, textcolor=C.TXT, border_color=border, on_activate_call=oac,
+               border_ratio=(BORDER_X, 0.13))
     buw(b.button, text_scale=scale)
     return b
+
 
 def chrome(p, w, h, title, close):
     rect(p, -1, -1, w + 2, h + 2, C.LINE)
@@ -3175,6 +3428,7 @@ def chrome(p, w, h, title, close):
                on_activate_call=close, enable_sound=False, text_scale=0.8,
                size=(cwid, TH - 8), position=(w - 44 + (44 - cwid) / 2, h - TH + 4))
 
+
 class Frame:
     def __init__(s, w, h, title, on_close, outside=False):
         rx, ry = res()
@@ -3183,40 +3437,54 @@ class Frame:
         s.size = (w, h)
         s.root = cw(parent=s.parent, size=(rx, ry), background=False, transition='in_scale',
                     on_cancel_call=on_close, **(dict(on_outside_click_call=on_close) if outside else {}))
-        buw(parent=s.root, label='', texture=gt('empty'), size=(rx, ry), position=(0, 0), enable_sound=False)
+        buw(parent=s.root, label='', texture=gt('empty'),
+            size=(rx, ry), position=(0, 0), enable_sound=False)
         px, py = (rx - w) / 2, (ry - h) / 2
         s.win = cw(parent=s.root, size=(w, h), position=(px, py), background=False)
         chrome(s.win, w, h, title, on_close)
+
     def close(s):
-        if s.closed: return
+        if s.closed:
+            return
         s.closed = True
         cw(s.root, transition='out_scale')
+
 
 class PBar:
     def __init__(s, p, pos, size, color=(0.2, 0.85, 0.35)):
         s.p, s.pos, s.sz, s.co = p, pos, size, color
         s.bar = s.mode = None
+
     def set(s, v):
         m = 'i' if v is None else 'd'
         if m != s.mode:
             s.kill()
             s.mode = m
-            s.bar = ProgressBar(parent=s.p, size=s.sz, position=s.pos, value=0.0, indeterminate=(m == 'i'), color=s.co)
-        if m == 'd': s.bar.set_value(max(0.0, min(1.0, v)))
+            s.bar = ProgressBar(parent=s.p, size=s.sz, position=s.pos,
+                                value=0.0, indeterminate=(m == 'i'), color=s.co)
+        if m == 'd':
+            s.bar.set_value(max(0.0, min(1.0, v)))
+
     def tint(s, c):
         try:
             iw(s.bar.fill, color=c)
             iw(s.bar.cap_l, color=c)
-        except Exception: pass
+        except Exception:
+            pass
+
     def kill(s):
-        try: s.bar and s.bar.delete()
-        except Exception: pass
+        try:
+            s.bar and s.bar.delete()
+        except Exception:
+            pass
         s.bar = s.mode = None
 
+
 class FontMan(MainWindow):
-    main_window_should_preserve_selection = lambda s: False
+    def main_window_should_preserve_selection(s): return False
     M = 10
     NL = 8
+
     def __init__(s, src):
         s.busy = s.ov = s.tm = s.sm = s.st = s.tt = None
         s.si = s.fi = None
@@ -3233,7 +3501,8 @@ class FontMan(MainWindow):
         s.size = (rx * 0.8, ry * 0.8)
         x, y = s.size
         m = s.M
-        s.p = cw(background=False, toolbar_visibility='no_menu_minimal', size=s.size, on_cancel_call=s.bye)
+        s.p = cw(background=False, toolbar_visibility='no_menu_minimal',
+                 size=s.size, on_cancel_call=s.bye)
         super().__init__(root_widget=s.p, transition='in_scale', origin_widget=src)
         chrome(s.p, x, y, 'Font Manager', s.bye)
         compact = y < 500
@@ -3259,7 +3528,8 @@ class FontMan(MainWindow):
         button(s.p, 'Del', s.rm, g1 + 3 * slot, by, slot, bh)
         button(s.p, 'Apply', s.apply, g2, by, slot, bh, color=C.OKB)
         button(s.p, 'Reset', s.reset, g2 + slot, by, slot, bh)
-        Switch(parent=s.p, size=(60, 34), position=(g3 + 6, by + (bh - 34) / 2), value=s.pvon, on_value_change=s.pv_toggle)
+        Switch(parent=s.p, size=(60, 34), position=(g3 + 6, by + (bh - 34) / 2),
+               value=s.pvon, on_value_change=s.pv_toggle)
         txt(s.p, 'Live preview', g3 + 74, by, vw - 80, bh, scale=0.8)
         ah = 28
         a0 = r0 - ah
@@ -3283,18 +3553,22 @@ class FontMan(MainWindow):
         for i, name in enumerate(('Sources', 'Fonts')):
             rect(s.p, s.px[i], hy, s.pw[i], hh, C.BAR)
             txt(s.p, name, s.px[i] + 8, hy, 120, hh, scale=0.85)
-            s.hc.append(txt(s.p, '', s.px[i] + 100, hy, s.pw[i] - 108, hh, scale=0.65, align='right', color=C.DIM))
+            s.hc.append(txt(s.p, '', s.px[i] + 100, hy, s.pw[i] - 108,
+                        hh, scale=0.65, align='right', color=C.DIM))
             s.dk.append(rect(s.p, s.px[i], s.ly, s.pw[i], s.ph, C.PANE))
             s.lh[i] = s.ph
-            s.sc[i] = sw(parent=s.p, color=C.TXT, size=(s.pw[i], s.ph), position=(s.px[i], s.ly), border_opacity=0)
+            s.sc[i] = sw(parent=s.p, color=C.TXT, size=(s.pw[i], s.ph),
+                         position=(s.px[i], s.ly), border_opacity=0)
             s.cs[i] = cw(parent=s.sc[i], size=(s.pw[i], s.ph), background=False)
         s.fsrc()
         s.relayout()
         s.fstat()
         s.scan()
         snd('powerup01')
+
     def fill(s, i, rows):
-        for _ in s.kids[i] + s.bands[i]: _.delete()
+        for _ in s.kids[i] + s.bands[i]:
+            _.delete()
         s.kids[i], s.bands[i] = [], []
         w = s.pw[i] - 14
         fy = max(len(rows) * 30, s.lh[i] - 5)
@@ -3308,20 +3582,27 @@ class FontMan(MainWindow):
                    h_align='left', v_align='center', color=r['co'])
             tw(t, on_activate_call=r['cb'])
             s.kids[i].append(t)
-            if tag: txt(s.cs[i], tag[0], w - 90, y0, 84, 30, scale=0.65, align='right', color=tag[1])
+            if tag:
+                txt(s.cs[i], tag[0], w - 90, y0, 84, 30, scale=0.65, align='right', color=tag[1])
+
     def scol(s, i):
         a = allsrc()
-        if i == s.si: return C.TXT
+        if i == s.si:
+            return C.TXT
         c = C.WARN if i >= len(SRC) else C.TXT
         return c if cget(a[i]) else tuple(_ * 0.5 for _ in c)
+
     def fsrc(s):
         a = allsrc()
-        s.fill(0, [dict(tx=nm(_), co=s.scol(i), cb=CallPartial(s.pick, i), sel=(i == s.si)) for i, _ in enumerate(a)])
+        s.fill(0, [dict(tx=nm(_), co=s.scol(i), cb=CallPartial(s.pick, i), sel=(i == s.si))
+               for i, _ in enumerate(a)])
         tw(s.hc[0], text=f'{len(a)}')
         s.fbtn()
+
     def fbtn(s):
         c = s.si is not None and cget(allsrc()[s.si])
         buw(s.bl.button, label='Re-pull' if c else 'Load')
+
     def ffont(s):
         if s.si is None:
             s.fl = []
@@ -3342,20 +3623,25 @@ class FontMan(MainWindow):
         s.fill(1, [dict(tx=(_['p'] if u else b[i]), co=C.TXT, cb=CallPartial(s.fpick, i), sel=(i == s.fi),
                         tag=(('installed', C.GOOD) if live and c.get('r') == nm(a) and c.get('n') == basename(_['p']) else None))
                    for i, _ in enumerate(s.fl)])
+
     def fstat(s):
         s.fcur()
         s.fsel()
+
     def fcur(s):
         st = s.st
-        if st is None: return tw(s.t1, text='Checking installed font...', color=C.DIM)
+        if st is None:
+            return tw(s.t1, text='Checking installed font...', color=C.DIM)
         c = var('cur')
-        if not st['total']: tw(s.t1, text='Game font pages not found (needs 1.8)', color=C.DIM)
+        if not st['total']:
+            tw(s.t1, text='Game font pages not found (needs 1.8)', color=C.DIM)
         elif not st['bad']:
             c and var('cur', {})
             tw(s.t1, text='Installed: Default (original)', color=C.TXT)
         else:
             n = c['n'] if c else 'Custom font'
             tw(s.t1, text='Installed: ' + n + (f'   ({c["r"]})' if c else ''), color=C.GOOD)
+
     def fsel(s):
         ad, z = 'Sources', ''
         if s.si is not None:
@@ -3368,17 +3654,22 @@ class FontMan(MainWindow):
             z += f'   -   {s.fl[s.fi]["s"] // 1024} KB'
         tw(s.ad, text=ad)
         tw(s.t2, text=z or 'No source selected')
+
     def scan(s):
         s.st = None
         mt = bam()
         r = s.sr = dict(done=False, v=None)
+
         def go():
-            try: r['v'] = font_state(mt)
-            except Exception: r['v'] = dict(total=0, bad=0)
+            try:
+                r['v'] = font_state(mt)
+            except Exception:
+                r['v'] = dict(total=0, bad=0)
             r['done'] = True
         Thread(target=go, daemon=True).start()
         s.sm = tuck(0.1, s.scan_tick, repeat=True)
         s.fcur()
+
     def scan_tick(s):
         if not s.p.exists():
             s.sm = None
@@ -3388,6 +3679,7 @@ class FontMan(MainWindow):
             s.st = s.sr['v']
             s.fcur()
             var('cur') and s.ffont()
+
     def pick(s, i):
         s.si = i
         s.fi = None
@@ -3399,56 +3691,80 @@ class FontMan(MainWindow):
         s.ffont()
         s.fsel()
         s.pv_req()
+
     def fpick(s, i):
         s.fi = i
         snd('deek')
-        for j, b in enumerate(s.bands[1]): iw(b, opacity=1.0 if j == i else 0.0)
+        for j, b in enumerate(s.bands[1]):
+            iw(b, opacity=1.0 if j == i else 0.0)
         s.fsel()
         s.pv_req()
+
     def tst(s, m, ok=True):
-        if not m: return
+        if not m:
+            return
         try:
             s.tt and not s.tt.transitioning_out and s.tt.dismiss()
             p = s.ov.root if s.ov and not s.ov.closed else s.p
-            s.tt = Toast(parent=p, text=m, duration=2.6, color=(0.05, 0.3, 0.1) if ok else (0.45, 0.1, 0.1))
+            s.tt = Toast(parent=p, text=m, duration=2.6, color=(
+                0.05, 0.3, 0.1) if ok else (0.45, 0.1, 0.1))
         except Exception:
             SM(m, color=C.TXT if ok else (1, 0.4, 0.4))
+
     def blk(s, m=None):
         snd('block')
         m and s.tst(m, False)
+
     def loaded(s):
         s.fi = None
-        for j, k in enumerate(s.kids[0]): tw(k, color=s.scol(j))
+        for j, k in enumerate(s.kids[0]):
+            tw(k, color=s.scol(j))
         s.fbtn()
         s.ffont()
         s.fsel()
         s.pv_req()
+
     def load(s):
-        if s.busy or s.ov: return
-        if s.si is None: return s.blk('Pick a source first.')
+        if s.busy or s.ov:
+            return
+        if s.si is None:
+            return s.blk('Pick a source first.')
         a = allsrc()[s.si]
         s.run('Loading ' + nm(a), lambda t: do_list(t, a), s.loaded)
+
     def load_all(s):
-        if s.busy or s.ov: return
+        if s.busy or s.ov:
+            return
         todo = [a for a in allsrc() if cget(a) is None]
-        if not todo: return s.blk('Every source is cached. Pick one and press Re-pull for fresh data.')
+        if not todo:
+            return s.blk('Every source is cached. Pick one and press Re-pull for fresh data.')
         s.run(f'Loading {len(todo)} sources', lambda t: do_list_all(t, todo), s.loaded)
+
     def apply(s):
-        if s.busy or s.ov: return
-        if s.si is None or s.fi is None: return s.blk('Pick a font first.')
+        if s.busy or s.ov:
+            return
+        if s.si is None or s.fi is None:
+            return s.blk('Pick a font first.')
         a = allsrc()[s.si]
         it = s.fl[s.fi]
         mt = bam()
         s.run('Applying ' + basename(it['p']), lambda t: do_apply(t, a, it, mt), s.scan)
+
     def reset(s):
-        if s.busy or s.ov: return
+        if s.busy or s.ov:
+            return
         mt = bam()
         s.run('Resetting font', lambda t: do_reset(t, mt), s.scan)
+
     def rm(s):
-        if s.busy or s.ov: return
-        if s.si is None: return s.blk('Pick a source first.')
-        if s.si < len(SRC): return s.blk("Built-in sources can't be removed.")
+        if s.busy or s.ov:
+            return
+        if s.si is None:
+            return s.blk('Pick a source first.')
+        if s.si < len(SRC):
+            return s.blk("Built-in sources can't be removed.")
         a = allsrc()[s.si]
+
         def go():
             u = list(var('src') or [])
             u.pop(s.si - len(SRC))
@@ -3461,22 +3777,29 @@ class FontMan(MainWindow):
             s.ffont()
             s.fsel()
         d = Dialog(title='Remove source', text=f'Remove {nm(a)} and its cached list?',
-                      action_label='Remove', action_callback=go, cancel_label='Cancel')
+                   action_label='Remove', action_callback=go, cancel_label='Cancel')
         cw(d.root, on_cancel_call=d.dismiss)
         snd('powerup01')
+
     def add(s):
-        if s.busy or s.ov: return
+        if s.busy or s.ov:
+            return
         m = s.M
         rx, ry = res()
         w, h = min(rx * 0.8, 640), 196
         f = s.ov = Frame(w, h, 'Add source', s.add_close, outside=True)
         win = f.win
-        txt(win, 'owner/repo[/path][@ref] or a GitHub URL', m, h - TH - 32, w - 2 * m, 24, scale=0.75, color=C.DIM)
-        box = TextBox(parent=win, position=(m, h - TH - 32 - 48), size=(w - 2 * m, 42), hint='JetBrains/JetBrainsMono/fonts/ttf')
+        txt(win, 'owner/repo[/path][@ref] or a GitHub URL', m,
+            h - TH - 32, w - 2 * m, 24, scale=0.75, color=C.DIM)
+        box = TextBox(parent=win, position=(m, h - TH - 32 - 48),
+                      size=(w - 2 * m, 42), hint='JetBrains/JetBrainsMono/fonts/ttf')
+
         def ok():
             a = parse(box.text or '')
-            if not a: return s.blk('Invalid source.')
-            if nm(a) in [nm(_) for _ in allsrc()]: return s.blk('Already in the list.')
+            if not a:
+                return s.blk('Invalid source.')
+            if nm(a) in [nm(_) for _ in allsrc()]:
+                return s.blk('Already in the list.')
             var('src', list(var('src') or []) + [a])
             s.add_close(quiet=True)
             s.fsrc()
@@ -3487,12 +3810,15 @@ class FontMan(MainWindow):
         cw(f.root, selected_child=box.button)
         snd('powerup01')
         teck(0.3, lambda: not f.closed and box.root.exists() and box.press())
+
     def add_close(s, quiet=False):
         f = s.ov
-        if not f or s.busy: return
+        if not f or s.busy:
+            return
         quiet or snd('laser')
         f.close()
         s.ov = None
+
     def run(s, title, fn, then):
         s.busy = t = Task()
         s.fin = 0
@@ -3504,7 +3830,8 @@ class FontMan(MainWindow):
         s.nl = nl = max(2, int((h - TH - 2 * m - 118) // 20))
         f = s.ov = Frame(w, h, title, s.ov_back)
         win = f.win
-        s.ol = [txt(win, '', m + 6, h - TH - m - 20 * (i + 1), w - 2 * m - 12, 20, scale=0.6, color=C.DIM) for i in range(nl)]
+        s.ol = [txt(win, '', m + 6, h - TH - m - 20 * (i + 1), w - 2 *
+                    m - 12, 20, scale=0.6, color=C.DIM) for i in range(nl)]
         s.pb = PBar(win, (m + 6, 62), (w - 2 * m - 12, 16))
         s.bpc = txt(win, '', m, 84, w - 2 * m, 22, scale=0.65, align='center')
         s.ob = button(win, 'Cancel', s.ovx, (w - 200) / 2, m, 200, 40)
@@ -3512,8 +3839,10 @@ class FontMan(MainWindow):
         s.tm = tuck(0.05, s.tick, repeat=True)
         Thread(target=s.work, args=(fn, t), daemon=True).start()
         snd('powerup01')
+
     def work(s, fn, t):
-        try: t.res = fn(t)
+        try:
+            t.res = fn(t)
         except Stop:
             t.res = 'Cancelled'
             t.log('Cancelled')
@@ -3522,15 +3851,18 @@ class FontMan(MainWindow):
             t.ok = False
             t.log(format_exc().strip().split('\n')[-1])
         t.done = True
+
     def tick(s):
         t = s.busy
         if not t or not s.ov or not s.ov.root.exists():
             s.tm = None
             return
         L = t.l[-s.nl:]
-        for i, w in enumerate(s.ol): tw(w, text=L[i] if i < len(L) else '')
+        for i, w in enumerate(s.ol):
+            tw(w, text=L[i] if i < len(L) else '')
         p = t.p
-        if t.done: p = 1.0 if t.ok else (p or 0)
+        if t.done:
+            p = 1.0 if t.ok else (p or 0)
         s.pb.set(p)
         tw(s.bpc, text='' if p is None else f'{int(p * 100)}%')
         if t.done and not s.fin:
@@ -3539,13 +3871,17 @@ class FontMan(MainWindow):
             s.pb.tint(C.GOOD if t.ok else (0.8, 0.2, 0.2))
             tw(s.bpc, text=t.res, color=C.TXT if t.ok else C.BAD)
             snd('gunCocking' if t.ok else 'block')
+
     def ov_back(s):
         t = s.busy
-        if t and t.done: return s.ovx()
+        if t and t.done:
+            return s.ovx()
         s.blk('Still working. Press Cancel to stop it.')
+
     def ovx(s):
         t = s.busy
-        if not t: return
+        if not t:
+            return
         if not t.done:
             t.stop = True
             return
@@ -3558,12 +3894,15 @@ class FontMan(MainWindow):
         s.tst(t.res, t.ok)
         t.rl and rld(t.rl == 2)
         s.then()
+
     def bye(s):
-        if s.busy or s.ov: return s.blk()
+        if s.busy or s.ov:
+            return s.blk()
         s.pv_free()
         s.then = s.sm = s.tm = None
         s.main_window_back()
         snd('laser')
+
     def relayout(s):
         ph, ly, x0, rw = s.ph, s.ly, s.px[1], s.pw[1]
         lh = int(ph * 0.44) if s.pvon else ph
@@ -3571,13 +3910,16 @@ class FontMan(MainWindow):
         iw(s.dk[1], size=(rw, lh), position=(x0, ly + ph - lh))
         sw(s.sc[1], size=(rw, lh), position=(x0, ly + ph - lh))
         s.pv_free()
-        if s.pvon: s.pv_build(x0, ly, rw, ph - lh - s.M)
+        if s.pvon:
+            s.pv_build(x0, ly, rw, ph - lh - s.M)
         s.ffont()
+
     def pv_toggle(s, v):
         var('prev', bool(v))
         s.pvon = bool(v)
         s.relayout()
         s.pv_req()
+
     def pv_build(s, x0, y0, w, h):
         b = s.pvbox = cw(parent=s.p, position=(x0, y0), size=(w, h), background=False)
         rect(b, 0, 0, w, h, C.PANE)
@@ -3590,50 +3932,67 @@ class FontMan(MainWindow):
         s.gpool = [rect(s.pc, 0, 0, 1, 1, C.GUIDE, 0.0) for _ in range(PV_GUIDES)]
         s.pbw = w
         tw(s.pst, text='Pick a font to preview')
+
     def pv_free(s):
         s.ptok = None
         s.pt = s.pn = s.pvs = None
-        if s.pk and not s.pk.done: s.pk.stop = True
+        if s.pk and not s.pk.done:
+            s.pk.stop = True
         s.pk = None
-        if s.pbar: s.pbar.kill()
+        if s.pbar:
+            s.pbar.kill()
         s.pbar = None
         if s.pvbox:
-            try: s.pvbox.delete()
-            except Exception: pass
+            try:
+                s.pvbox.delete()
+            except Exception:
+                pass
         s.pvbox = s.pc = None
         s.pool, s.gpool = [], []
+
     def pv_stop(s):
         s.ptok = None
-        if s.pk and not s.pk.done: s.pk.stop = True
+        if s.pk and not s.pk.done:
+            s.pk.stop = True
         s.pk = s.pt = s.pn = None
-        if s.pbar: s.pbar.kill()
+        if s.pbar:
+            s.pbar.kill()
         s.pbar = None
         v, s.pvs = s.pvs, None
         v and s.pv_clear(v)
+
     def pv_req(s):
-        if not s.pvon or not s.pc or not s.pc.exists(): return
+        if not s.pvon or not s.pc or not s.pc.exists():
+            return
         s.pv_stop()
         if s.si is None or s.fi is None or s.fi >= len(s.fl):
             return tw(s.pst, text='Pick a font to preview', color=C.DIM)
         a, it = allsrc()[s.si], s.fl[s.fi]
         key = (tfile(a, it), s.pa)
-        if key in PCACHE: return s.pv_play(PCACHE[key])
+        if key in PCACHE:
+            return s.pv_play(PCACHE[key])
         tw(s.pst, text='Waiting...', color=C.DIM)
         tok = s.ptok = object()
         teck(0.35, lambda: s.pv_go(tok, a, it, key))
+
     def pv_go(s, tok, a, it, key):
-        if tok is not s.ptok or not s.pvon or not s.pc or not s.pc.exists(): return
+        if tok is not s.ptok or not s.pvon or not s.pc or not s.pc.exists():
+            return
         s.pkey = key
         s.pk = t = Task()
+
         def work():
-            try: do_preview(t, a, it, s.pa)
-            except Stop: t.res = 'Cancelled'
+            try:
+                do_preview(t, a, it, s.pa)
+            except Stop:
+                t.res = 'Cancelled'
             except Exception as e:
                 t.res = f'Failed: {e}'
                 t.ok = False
             t.done = True
         Thread(target=work, daemon=True).start()
         s.pt = tuck(0.1, s.pv_poll, repeat=True)
+
     def pv_poll(s):
         t = s.pk
         if not t or not s.pc or not s.pc.exists():
@@ -3641,7 +4000,8 @@ class FontMan(MainWindow):
             return
         if not t.done:
             tw(s.pst, text=t.l[-1] if t.l else 'Working...', color=C.DIM)
-            if not s.pbar: s.pbar = PBar(s.pc, (12, 8), (s.pbw - 24, 14))
+            if not s.pbar:
+                s.pbar = PBar(s.pc, (12, 8), (s.pbw - 24, 14))
             s.pbar.set(t.p)
             return
         s.pt = None
@@ -3652,17 +4012,25 @@ class FontMan(MainWindow):
             len(PCACHE) > 8 and PCACHE.pop(next(iter(PCACHE)))
             PCACHE[s.pkey] = t.out
             s.pv_play(t.out)
-        else: tw(s.pst, text=t.res if t.res != 'ok' else 'Nothing to show', color=C.BAD)
+        else:
+            tw(s.pst, text=t.res if t.res != 'ok' else 'Nothing to show', color=C.BAD)
+
     def pv_play(s, frames):
         s.pvs = dict(f=frames, i=0, ph='in', k=0, shown=0, g=0)
         s.pn = tuck(0.08, s.pv_tick, repeat=True)
+
     def pv_at(s, fr):
         return (s.pw[1] - fr['w']) / 2, 30 + (s.pa[1] - fr['h']) / 2
+
     def pv_clear(s, v):
-        if not s.pc or not s.pc.exists(): return
-        for j in range(v['shown']): iw(s.pool[j], opacity=0.0)
-        for j in range(v['g']): iw(s.gpool[j], opacity=0.0)
+        if not s.pc or not s.pc.exists():
+            return
+        for j in range(v['shown']):
+            iw(s.pool[j], opacity=0.0)
+        for j in range(v['g']):
+            iw(s.gpool[j], opacity=0.0)
         v['shown'] = v['g'] = 0
+
     def pv_tick(s):
         v = s.pvs
         if not v or not s.pc or not s.pc.exists():
@@ -3673,7 +4041,8 @@ class FontMan(MainWindow):
             ox, oy = s.pv_at(fr)
             if v['k'] == 0:
                 for j, (x, y, w, h) in enumerate(fr['g']):
-                    iw(s.gpool[j], position=(ox + x, oy + fr['h'] - y - h), size=(w, h), opacity=0.9)
+                    iw(s.gpool[j], position=(ox + x, oy + fr['h'] - y - h),
+                       size=(w, h), opacity=0.9)
                 v['g'] = len(fr['g'])
                 tw(s.pst, text=f'{v["i"] + 1}/{len(v["f"])}   {fr["t"]}', color=C.DIM)
             n = len(fr['runs'])
@@ -3683,10 +4052,12 @@ class FontMan(MainWindow):
                 iw(s.pool[j], position=(ox + x, oy + fr['h'] - y - h), size=(w, h), opacity=1.0)
             v['shown'] = tgt
             v['k'] += 1
-            if v['k'] >= PV_STEPS: v['ph'], v['k'] = 'hold', 0
+            if v['k'] >= PV_STEPS:
+                v['ph'], v['k'] = 'hold', 0
         elif v['ph'] == 'hold':
             v['k'] += 1
-            if v['k'] >= PV_HOLD: v['ph'] = 'out'
+            if v['k'] >= PV_HOLD:
+                v['ph'] = 'out'
         else:
             s.pv_clear(v)
             v['i'] = (v['i'] + 1) % len(v['f'])
@@ -3694,11 +4065,14 @@ class FontMan(MainWindow):
 
 # ba_meta require api 9
 # ba_meta export babase.Plugin
+
+
 class byBordd(Plugin):
-    __init__ = lambda s: makedirs(cdir(), exist_ok=True)
-    on_app_running = lambda s: teck(0.1, s.kang)
-    post_reload = lambda s: None
-    on_reload = lambda s: None
+    def __init__(s): return makedirs(cdir(), exist_ok=True)
+    def on_app_running(s): return teck(0.1, s.kang)
+    def post_reload(s): return None
+    def on_reload(s): return None
+
     def kang(s):
         from typing import override
         from bacommon.docui.routes import PressSound
@@ -3708,6 +4082,7 @@ class byBordd(Plugin):
         ACT = 'fontman'
         FM_SCALE = 2.8
         Base = sd.AllSettingsController
+
         class FontManSettingsController(Base):
             @override
             def fulfill_route(self, route):
@@ -3730,14 +4105,19 @@ class byBordd(Plugin):
                     ]
                 ))
                 return resp
+
             @override
             def get_local_action_press_sound(self, name):
-                if name == ACT: return PressSound.NONE
+                if name == ACT:
+                    return PressSound.NONE
                 return super().get_local_action_press_sound(name)
+
             @override
             def local_action(self, action):
-                if action.name != ACT: return super().local_action(action)
+                if action.name != ACT:
+                    return super().local_action(action)
                 w = action.window
-                if not w.main_window_has_control(): return
+                if not w.main_window_has_control():
+                    return
                 w.main_window_replace(lambda: FontMan(action.widget))
         sd.AllSettingsController = FontManSettingsController
