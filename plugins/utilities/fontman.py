@@ -1,5 +1,5 @@
 # Copyright 2026 - Solely by BrotherBoard
-# Intended for personal use only
+# Feel free to use this anywhere
 # Bug? Feedback? Discord >> @BrotherBoard
 
 """
@@ -2309,8 +2309,13 @@ def rld(pull=False):
         reload_media and teck(1.5, reload_media)
     if not (pull and builtin_asset_package_apvernums): return go()
     async def fetch():
-        try: await app.assets.resolve(builtin_asset_package_apvernums(), allow_downloads=True, label='fontman reset')
-        except Exception: pass
+        try:
+            nums = builtin_asset_package_apvernums()
+            for n in nums: app.assets._settled_coords.pop(n, None)
+            await app.assets.resolve(nums, allow_downloads=True, label='fontman reset')
+        except Exception as e:
+            SM(f'Asset pull failed: {e}', color=(1, 0.3, 0.3))
+            return
         go()
     try: app.create_async_task(fetch(), name='fontman asset pull')
     except Exception: go()
