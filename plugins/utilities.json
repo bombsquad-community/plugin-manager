@@ -2895,7 +2895,13 @@
         }
       ],
       "versions": {
-        "2.0.0": null
+        "2.0.0": {
+          "api_version": 9,
+          "min_engine_build": 0,
+          "commit_sha": "916fd10e",
+          "released_on": "30-11-2026",
+          "md5sum": "8c1f82ea1b7b65ad76b1f134762a080e"
+        }
       }
     }
   }
