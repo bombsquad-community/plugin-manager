@@ -27,6 +27,17 @@ if TYPE_CHECKING:
     from typing import Any, Sequence, Dict, Type, List, Optional, Union
 
 
+plugman = dict(
+    plugin_name='egg_game',
+    description='Throw Egg as far u can',
+    external_url='https://youtu.be/82vLp9ceCcw?si=OSC5Hu3Ns7PevlwP',
+    authors=[
+        {'name': 'Mr.Smoothy', 'email': '', 'discord': 'mr.smoothy', 'github': 'imayushsaini'},
+    ],
+    version='1.1.1',
+)
+
+
 class PuckDiedMessage:
     """Inform something that a puck has died."""
 
@@ -75,7 +86,7 @@ class Puck(bs.Actor):
         if isinstance(msg, bs.DieMessage):
             assert self.node
             self.node.delete()
-            activity = self._activity()
+            activity = self.getactivity(doraise=False)
             if activity and not msg.immediate:
                 activity.handlemessage(PuckDiedMessage(self))
 
@@ -97,7 +108,7 @@ class Puck(bs.Actor):
             # If this hit came from a player, log them as the last to touch us.
             s_player = msg.get_source_player(Player)
             if s_player is not None:
-                activity = self._activity()
+                activity = self.getactivity(doraise=False)
                 if activity:
                     if s_player in activity.players:
                         self.last_players_to_touch = s_player
@@ -123,6 +134,12 @@ class EggGame(bs.TeamGameActivity[Player, Team]):
     name = 'Epic Egg Game'
     description = 'Score some goals.'
     available_settings = [
+        bs.IntSetting(
+            'Score to Win',
+            min_value=1,
+            default=1,
+            increment=1,
+        ),
         bs.IntChoiceSetting(
             'Time Limit',
             choices=[
@@ -237,7 +254,8 @@ class EggGame(bs.TeamGameActivity[Player, Team]):
         self._score_regions: Optional[List[bs.NodeActor]] = None
         self._puck: Optional[Puck] = None
         self._pucks = []
-        self._score_to_win = int(settings['Score to Win'])
+        # Playlists made while this setting was missing don't have it.
+        self._score_to_win = int(settings.get('Score to Win', 1))
         self._time_limit = float(settings['Time Limit'])
 
     def get_instance_description(self) -> Union[str, Sequence]:
