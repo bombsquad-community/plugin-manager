@@ -5,13 +5,49 @@
 """
 Flashback v1.0.0 - Clip That!
 
-Adds a button to pause menu to play or export clips from your last replay.
+Adds a button to pause menu to play or export a trimmed clip from your last replay.
 """
 
+from efro.dataclassio import dataclass_from_json, dataclass_to_json
+from bauiv1 import _commonassets
+from bauiv1lib.ingamemenu import InGameMenuWindow
+from bauiv1 import (
+    CallPartial, SpecialChar, Viewer as Base, buttonwidget,
+    columnwidget, containerwidget, get_special_widget, get_string_width,
+    get_virtual_screen_size, getsound,
+    gettexture, imagewidget, screenmessage, textwidget,
+)
+from bauiv1 import getmesh as uimesh
+from bauiv1 import apmeshget as uiapmesh, aptextureget as uiaptex
+from bascenev1 import getsound as ssound, gettexture as stex
+from bascenev1 import (
+    Material, SceneViewer, SpazDef, Timer, getcollisionmesh, getmesh,
+    newnode, time,
+)
+from bacommon.depiction import (
+    CharacterViewerDepiction, Depiction, DepictionTypeID,
+)
+from babase import AppTimer, LangStr, Plugin, app, apptimer, get_replays_dir, pushcall
+from _bascenev1 import (
+    apcollisionmeshget, apmeshget, apsoundget, aptextureget,
+)
+from _babase import get_asset_package_bucket_paths
+import bauiv1 as bui
+from threading import Event, Thread
+from time import monotonic, strftime
+from struct import pack as spack, unpack_from
+from random import random
+from os.path import basename, exists, getsize, join
+from os import remove
+from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
+from logging import exception
+from collections import Counter
+from collections.abc import Callable
+from bisect import bisect_left
 plugman = dict(
     plugin_name="flashback",
     description=(
-        "Adds a button to pause menu to play or export clips from your last replay."
+        "Adds a button to pause menu to play or export a trimmed clip from your last replay."
     ),
     external_url="https://BroBordd.github.io/byBordd",
     authors=[
@@ -26,47 +62,12 @@ plugman = dict(
     min_engine_build=23026,
 )
 
-from bisect import bisect_left
-from collections.abc import Callable
-from collections import Counter
-from logging import exception
-from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
-from os import remove
-from os.path import basename, exists, getsize, join
-from random import random
-from struct import pack as spack, unpack_from
-from time import monotonic, strftime
-from threading import Event, Thread
-
-import bauiv1 as bui
-from _babase import get_asset_package_bucket_paths
-from _bascenev1 import (
-    apcollisionmeshget, apmeshget, apsoundget, aptextureget,
-)
-from babase import AppTimer, LangStr, Plugin, app, apptimer, get_replays_dir, pushcall
-from bacommon.depiction import (
-    CharacterViewerDepiction, Depiction, DepictionTypeID,
-)
-from bascenev1 import (
-    Material, SceneViewer, SpazDef, Timer, getcollisionmesh, getmesh,
-    newnode, time,
-)
-from bascenev1 import getsound as ssound, gettexture as stex
-from bauiv1 import apmeshget as uiapmesh, aptextureget as uiaptex
-from bauiv1 import getmesh as uimesh
-from bauiv1 import (
-    CallPartial, SpecialChar, Viewer as Base, buttonwidget,
-    columnwidget, containerwidget, get_special_widget, get_string_width,
-    get_virtual_screen_size, getsound,
-    gettexture, imagewidget, screenmessage, textwidget,
-)
-from bauiv1lib.ingamemenu import InGameMenuWindow
-from bauiv1 import _commonassets
-from efro.dataclassio import dataclass_from_json, dataclass_to_json
 
 MAXB = 96 << 20
 MARK = '__brp_recap__'
 KEY = 'brp_recap'
+SMARK = '__brp_strip__'
+SKEY = 'brp_strip'
 
 
 NT = {
@@ -249,7 +250,7 @@ def header(d):
     p += 4
     for _ in range(c):
         (n,) = unpack_from('<I', d, p)
-        pk.append(bytes(d[p + 4 : p + 4 + n]).decode('utf-8', 'replace'))
+        pk.append(bytes(d[p + 4: p + 4 + n]).decode('utf-8', 'replace'))
         p += 4 + n
     if p > len(d):
         raise ValueError('truncated brp header')
@@ -275,7 +276,7 @@ def records(d, p, mark=None):
             return
         if mark is not None:
             mark[0] = q + l
-        yield d[q : q + l]
+        yield d[q: q + l]
         p = q + l
 
 
@@ -286,7 +287,7 @@ def cmds(raw):
         sz, o = unvarint(raw, o)
         if sz == 0 or o + sz > n:
             return
-        yield bytes(raw[o : o + sz])
+        yield bytes(raw[o: o + sz])
         o += sz
 
 
@@ -315,7 +316,7 @@ class Cur:
         n = s.i()
         if n < 0 or s.p + n > len(s.b):
             raise ValueError('bad string')
-        v = bytes(s.b[s.p : s.p + n]).decode('utf-8', 'replace')
+        v = bytes(s.b[s.p: s.p + n]).decode('utf-8', 'replace')
         s.p += n
         return v
 
@@ -369,7 +370,7 @@ def parse(c):
         n = r.i()
         if n < 1 or n > 10000 or r.p + n > len(c):
             raise ValueError('bad blob')
-        return op, (a, bytes(c[r.p : r.p + n]))
+        return op, (a, bytes(c[r.p: r.p + n]))
     if op in (11, 13, 15, 17, 55, 61, 69):
         a = r.i()
         b = r.i()
@@ -418,7 +419,7 @@ def expand(c):
         r.p += 1
         st = r.p
         skipv(cmd, r)
-        yield bytes([cmd]) + zz(i) + c[st : r.p]
+        yield bytes([cmd]) + zz(i) + c[st: r.p]
     if r.p != len(c):
         raise ValueError('corrupt packed command')
     yield b'\x05' + zz(i)
@@ -843,9 +844,12 @@ NMG = {
 }
 
 
-def cut(clip, secs):
-    fi = bisect_left(clip.ts, max(0, clip.ms - int(secs * 1000)))
-    return fi, (clip.ts[fi] if fi < len(clip.ts) else clip.ms)
+def cut(clip, a, b=None):
+    n = len(clip.ts)
+    fi = bisect_left(clip.ts, max(0, a))
+    fe = n if b is None or b >= clip.ms else bisect_left(clip.ts, b)
+    fe = max(fe, min(n, fi + 1))
+    return fi, (clip.ts[fi] if fi < n else clip.ms), fe, (clip.ts[fe] if fe < n else clip.ms)
 
 
 def frame(b):
@@ -871,7 +875,7 @@ def refs(a):
     return (a[4],) if a[2] == 'i' else (a[4] if a[2] == 'ids' else ())
 
 
-def xport(src, out, ms, size=None, cancel=None, until=None):
+def xport(src, out, ms, size=None, cancel=None, until=None, endms=None):
     with open(src, 'rb') as f:
         d = f.read(size) if size else f.read()
     p = header(d)[2]
@@ -904,6 +908,9 @@ def xport(src, out, ms, size=None, cancel=None, until=None):
                     its.append((1, bytes(cc), op, a, t < ms))
                     if op in (0, 65):
                         t += a[0] if op == 0 else a[1]
+                        if endms is not None and t >= endms:
+                            fin = True
+                            break
                 if fin:
                     break
         else:
@@ -1288,7 +1295,7 @@ class Player:
 
     TICK = 8
 
-    def __init__(s, viewer, clip, secs=10, seek=0):
+    def __init__(s, viewer, clip, a=0, b=None, seek=0):
         s.v = viewer
         s.clip = clip
         s.S = clip.scene
@@ -1309,17 +1316,18 @@ class Player:
         s.errs = Counter()
         s.ok = 0
         s.flat = 0
-        s.secs = secs
-        fi, s.cutms = cut(clip, secs)
+        fi, s.cutms, fe, s.endms = cut(clip, a, b)
         S0 = s.S
-        s.fsteps = [sum(1 for o, a in fr if o in (1, 65) and a[0] == S0) for _, fr in clip.frames[fi:]]
+        s.fsteps = [sum(1 for o, x in fr if o in (1, 65) and x[0] == S0)
+                    for _, fr in clip.frames[fi:fe]]
         s.fi = fi
-        fj = min(len(clip.frames), fi + max(0, seek))
+        s.fe = fe
+        fj = min(fe, fi + max(0, seek))
         s.pre = [o for _, fr in clip.frames[:fj] for o in fr]
-        s.ops = [o for _, fr in clip.frames[fj:] for o in fr]
-        s.nff = sum(1 for o, a in s.pre if o in (1, 65) and a[0] == s.S)
+        s.ops = [o for _, fr in clip.frames[fj:fe] for o in fr]
+        s.nff = sum(1 for o, x in s.pre if o in (1, 65) and x[0] == s.S)
         npl = sum(s.fsteps)
-        s.speed = min(1.0, 8.0 * npl / max(1, clip.ms - s.cutms))
+        s.speed = min(1.0, 8.0 * npl / max(1, s.endms - s.cutms))
         s.np = npl
         s.sd = sum(s.fsteps[:max(0, seek)])
         s.ffwd = False
@@ -1360,7 +1368,6 @@ class Player:
         s.ltap = None
         s.flashed = set()
         s.camera(None)
-
 
     def start(s):
         with s.v.context:
@@ -1511,7 +1518,6 @@ class Player:
     def err(s, what, e=None):
         s.errs[f'{what}: {type(e).__name__}' if e else what] += 1
 
-
     def run(s, op, a):
         try:
             if op in ATTR:
@@ -1522,7 +1528,6 @@ class Player:
                     h(*a)
         except Exception as e:
             s.err(f'op{op}', e)
-
 
     def h2(s, sc, start):
         if sc != s.S:
@@ -1538,12 +1543,10 @@ class Player:
             return v
         if tname == 'animcurve':
 
-
             return float(v) + s.shift
         if isinstance(v, int) and v != 0:
             return v + s.shift
         return v
-
 
     def h4(s, sc, ty, i):
         if (
@@ -1762,7 +1765,6 @@ class Player:
                 c.connectattr(cout, t, tname)
         s.ok += 1
 
-
     def h8(s, sc, i):
         if sc == s.S:
             with s.v.context:
@@ -1883,7 +1885,6 @@ class Player:
     def h62(s, i):
         s.spaz.pop(i, None)
 
-
     def hnamed(s, kind):
         def f(sc, i, name):
             if sc != s.S:
@@ -1932,7 +1933,6 @@ class Player:
 
         return f
 
-
     FOV = 40.0
     ASP = 528.0 / 333.0
 
@@ -1961,7 +1961,6 @@ class Player:
         except Exception as e:
             s.err('set_camera', e)
 
-
     def cstart(s):
         if s.man or s.auto is None:
             return
@@ -1971,7 +1970,6 @@ class Player:
         s.ctimer = AppTimer(1 / 60, s.cstep, repeat=True)
 
     def camsave(s):
-        """Camera state to carry over a seek (None if never moved by hand)."""
         if not s.man or s.cp is None:
             return None
         return {
@@ -2106,7 +2104,6 @@ class Player:
         pr, s.pr = s.pr, None
         if not pr or pr['drag'] or pr['lp']:
             return
-        # A single tap does nothing; two quick taps jump to the spot.
         now = monotonic()
         lt = s.ltap
         if (lt and now - lt['t'] < 0.45
@@ -2118,7 +2115,6 @@ class Player:
             s.ltap = {'t': now, 'x': pr['x'], 'y': pr['y']}
 
     def jump(s, pr):
-        """Double tap: a gentle hop toward the tapped spot."""
         d = s.ray(pr['x'], pr['y'])
         p = s.cp
         gy = s.ct[1]
@@ -2126,8 +2122,6 @@ class Player:
             k = (gy - p[1]) / d[1]
         else:
             k = sqrt(sum((s.ct[i] - p[i]) ** 2 for i in range(3)))
-        # Same stride as the old single-tap fly, easing off as we get
-        # close to the scene's center.
         b = s.cam or (-6.0, -3.0, -6.0, 6.0, 10.0, 6.0)
         c = ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
         span = max(b[3] - b[0], b[5] - b[2], 6.0)
@@ -2139,7 +2133,6 @@ class Player:
         if s.follow is not None:
             s.unfollow('Stopped following (jumped).')
 
-    # -- Analog (stick value comes from the viewer) -------------------
 
     def padstep(s):
         v = s.padv
@@ -2155,8 +2148,6 @@ class Player:
         hi = (b[3] + span * 2, b[4] + span * 3, b[5] + span * 2)
         new = [min(max(s.gp[i] + mv[i], lo[i]), hi[i]) for i in range(3)]
         if s.follow is not None:
-            # Following: only the camera position moves, the target stays
-            # locked on the spaz. Don't fly through the target.
             dn = [new[i] - s.gt[i] for i in range(3)]
             dl = sqrt(dn[0] * dn[0] + dn[1] * dn[1] + dn[2] * dn[2])
             if dl < 1.5:
@@ -2169,10 +2160,8 @@ class Player:
         s.gp = new
         s.gt = [s.gt[i] + got[i] for i in range(3)]
 
-    # -- Spaz picking, following, flashing ----------------------------
 
     def spaz_at(s, x, y):
-        """Id of the spaz under a screen point, or None."""
         d = s.ray(x, y)
         p = s.cp
         best, bt = None, 1e9
@@ -2194,7 +2183,6 @@ class Player:
                         continue
                     o = [v[j] - d[j] * t for j in range(3)]
                     off = sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2])
-                    # Roughly a fixed size on screen, never smaller than a spaz.
                     if off < max(0.62, 0.045 * t):
                         best, bt = i, t
         return best
@@ -2216,11 +2204,10 @@ class Player:
                 name = str(n.name or '')
             except Exception:
                 pass
-        # Keep the camera's distance and heading, but put the spaz in the
-        # middle; from here both position and target ride along with it.
-        d = [s.gt[k] - s.gp[k] for k in range(3)]
+        d = s._n([s.gt[k] - s.gp[k] for k in range(3)])
+        dist = max(1.5, sqrt(sum((c[k] - s.gp[k]) ** 2 for k in range(3))))
         s.gt = list(c)
-        s.gp = [c[k] - d[k] for k in range(3)]
+        s.gp = [c[k] - d[k] * dist for k in range(3)]
         s.follow = i
         s.fpos = c
         s.flash(i)
@@ -2260,7 +2247,6 @@ class Player:
         s.fpos = c
 
     def flash(s, i):
-        """Blink a spaz white a few times."""
         n = s.nodes.get(i)
         if n is None or i in s.flashed:
             return
@@ -2351,20 +2337,8 @@ class Widget:
     def ease_out(t):
         return 1 - (1 - t) ** 3
 
-class Dropdown(Widget):
-    """
-    A pop-out selection menu with live overlay
 
-    parent: The current container
-    choices: List of options
-    selected_index: Starting choice
-    position: Where it sits
-    size: Header size
-    color: Box color
-    textcolor: Label color
-    accent_color: Accent color
-    on_value_change: Change callback/
-    """
+class Dropdown(Widget):
 
     def __init__(
         self,
@@ -2645,13 +2619,13 @@ class Dropdown(Widget):
     def delete(self, hard=True):
         self.anim_timer = None
         self.life_timer = None
-        if not hard: return
+        if not hard:
+            return
         self.kill_flyout()
         self.root.delete()
 
 
 class ActPicker(Dropdown):
-    """Dropdown that can be refilled, fades with its dialog, fits in it."""
 
     def __init__(self, parent, choices, room, **kw):
         super().__init__(parent, choices, **kw)
@@ -2701,8 +2675,8 @@ class ActPicker(Dropdown):
         bui.textwidget(edit=self.header_label, color=(*self.textcolor, f))
         bui.textwidget(edit=self.header_arrow, color=(0.3, 0.3, 0.3, f))
 
+
 class TextBox(Widget):
-    """Editable text input with a blinking selector (from bauiv1x)."""
 
     def __init__(self, parent, text='', hint='Write Something...', position=(0, 0), size=(300, 40), scale=1.0, clearable=True):
         super().__init__()
@@ -2719,19 +2693,29 @@ class TextBox(Widget):
         clear_sz = size[1] - 12.0
         clear_x = size[0] - clear_sz - 6.0
         clear_y = 6.0
-        self.max_text_w = clear_x - self.pad_left - 8.0 if clearable else size[0] - self.pad_left * 2
-        self.text_x = self.pad_left + (self.scale - 1.0) * (self.max_text_w / 2.0) if self.scale != 1.0 else self.pad_left
+        self.max_text_w = clear_x - self.pad_left - \
+            8.0 if clearable else size[0] - self.pad_left * 2
+        self.text_x = self.pad_left + (self.scale - 1.0) * \
+            (self.max_text_w / 2.0) if self.scale != 1.0 else self.pad_left
         self.cursor_h = size[1] * 0.52
         self.cursor_y = (size[1] - self.cursor_h) / 2.0
         self.root = containerwidget(parent=parent, size=size, background=False, position=position)
-        self.border = imagewidget(parent=self.root, texture=gettexture('white'), size=size, position=(0, 0), color=(0.0, 0.0, 0.0))
-        self.bg = imagewidget(parent=self.root, texture=gettexture('white'), size=(size[0] - self.border_thick * 2.0, size[1] - self.border_thick * 2.0), position=(self.border_thick, self.border_thick), color=(1.0, 1.0, 1.0))
-        self.button = buttonwidget(parent=self.root, texture=gettexture('empty'), enable_sound=False, label='', size=size, position=(0, 0), on_activate_call=self.press, on_select_call=self.focus)
-        self.engine = textwidget(parent=self.root, size=(0, 0), position=(-999, -999), text=self.text, editable=True)
-        self.hint_widget = textwidget(parent=self.root, position=(self.text_x, 0), size=(self.max_text_w, size[1]), text=self.hint, v_align='center', h_align='left', scale=self.scale, color=(0.55, 0.55, 0.55, 0.5), maxwidth=self.max_text_w)
-        self.label_widget = textwidget(parent=self.root, position=(self.text_x, 0), size=(self.max_text_w, size[1]), text=self.text, v_align='center', h_align='left', scale=self.scale, color=(0.1, 0.1, 0.1, 1.0), maxwidth=self.max_text_w)
-        self.blinker = imagewidget(parent=self.root, texture=gettexture('white'), size=(1.8, self.cursor_h), position=(self.pad_left, self.cursor_y), color=(0.1, 0.1, 0.1), opacity=0.0)
-        self.clear_btn = None if not clearable else buttonwidget(parent=self.root, texture=gettexture('white'), enable_sound=False, size=(clear_sz, clear_sz), position=(clear_x, clear_y), color=(0.88, 0.88, 0.88), textcolor=(0.45, 0.45, 0.45, 1.0), label=SpecialChar.CLOSE.value, on_activate_call=self.clear)
+        self.border = imagewidget(parent=self.root, texture=gettexture(
+            'white'), size=size, position=(0, 0), color=(0.0, 0.0, 0.0))
+        self.bg = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            size[0] - self.border_thick * 2.0, size[1] - self.border_thick * 2.0), position=(self.border_thick, self.border_thick), color=(1.0, 1.0, 1.0))
+        self.button = buttonwidget(parent=self.root, texture=gettexture('empty'), enable_sound=False,
+                                   label='', size=size, position=(0, 0), on_activate_call=self.press, on_select_call=self.focus)
+        self.engine = textwidget(parent=self.root, size=(
+            0, 0), position=(-999, -999), text=self.text, editable=True)
+        self.hint_widget = textwidget(parent=self.root, position=(self.text_x, 0), size=(
+            self.max_text_w, size[1]), text=self.hint, v_align='center', h_align='left', scale=self.scale, color=(0.55, 0.55, 0.55, 0.5), maxwidth=self.max_text_w)
+        self.label_widget = textwidget(parent=self.root, position=(self.text_x, 0), size=(
+            self.max_text_w, size[1]), text=self.text, v_align='center', h_align='left', scale=self.scale, color=(0.1, 0.1, 0.1, 1.0), maxwidth=self.max_text_w)
+        self.blinker = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            1.8, self.cursor_h), position=(self.pad_left, self.cursor_y), color=(0.1, 0.1, 0.1), opacity=0.0)
+        self.clear_btn = None if not clearable else buttonwidget(parent=self.root, texture=gettexture('white'), enable_sound=False, size=(clear_sz, clear_sz), position=(
+            clear_x, clear_y), color=(0.88, 0.88, 0.88), textcolor=(0.45, 0.45, 0.45, 1.0), label=SpecialChar.CLOSE.value, on_activate_call=self.clear)
         self.blink_timer = None
         self.update_blinker_pos()
         self.paint()
@@ -2786,7 +2770,8 @@ class TextBox(Widget):
         return textwidget(query=self.engine) if self.root.exists() else self.text
 
     def update_blinker_pos(self):
-        text_w = get_string_width(self.text, suppress_warning=True) * self.scale if self.text else 0.0
+        text_w = get_string_width(self.text, suppress_warning=True) * \
+            self.scale if self.text else 0.0
         max_visual_w = self.max_text_w * self.scale
         cx = min(self.pad_left + text_w + 1.5, self.pad_left + max_visual_w)
         imagewidget(edit=self.blinker, position=(cx, self.cursor_y))
@@ -2834,36 +2819,6 @@ class TextBox(Widget):
             self.root.delete()
 
 
-class SecBox(TextBox):
-    """Whole seconds from 1 to hi; anything else means hi."""
-
-    hi = 0
-
-    def read(self):
-        v = self.value().strip()
-        if v and all(c in '0123456789' for c in v) and 1 <= int(v) <= self.hi:
-            return int(v)
-        return self.hi
-
-    def setval(self, val):
-        self.text = str(val)
-        textwidget(edit=self.engine, text=self.text)
-        textwidget(edit=self.label_widget, text=self.text)
-        self.update_blinker_pos()
-        self.paint()
-
-    def setmax(self, hi):
-        self.hi = hi
-        self.setval(hi or '')
-
-    def poll(self):
-        super().poll()
-        if not self.root.exists() or self.transitioning_out:
-            return
-        if self.hi and not self.focused and self.text != str(self.read()):
-            self.setval(self.read())
-
-
 class Dialog(Widget):
     BMN = 0.85
     BMX = 1.0
@@ -2882,41 +2837,54 @@ class Dialog(Widget):
         self.color = color
         self.keep = keep
         self.onx = onx
-        self.root = containerwidget(parent=self.parent, transition='none', size=pize, scale=zoom, background=False)
+        self.root = containerwidget(parent=self.parent, transition='none',
+                                    size=pize, scale=zoom, background=False)
         self.bgp = pize
-        self.catch = buttonwidget(parent=self.root, texture=gettexture('empty'), enable_sound=False, label='', size=pize, position=(0, 0))
-        self.bgwid = imagewidget(parent=self.root, texture=gettexture('white'), size=pize, position=(0, 0), color=self.color, opacity=0.0)
-        self.bord = imagewidget(parent=self.root, texture=gettexture('white'), size=(pize[0] + 2, pize[1] + 2), position=(-1, -1), color=(0.6, 0.6, 0.6), opacity=0.0)
-        self.bfill = imagewidget(parent=self.root, texture=gettexture('white'), size=pize, position=(0, 0), color=self.color, opacity=0.0)
+        self.catch = buttonwidget(parent=self.root, texture=gettexture(
+            'empty'), enable_sound=False, label='', size=pize, position=(0, 0))
+        self.bgwid = imagewidget(parent=self.root, texture=gettexture(
+            'white'), size=pize, position=(0, 0), color=self.color, opacity=0.0)
+        self.bord = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            pize[0] + 2, pize[1] + 2), position=(-1, -1), color=(0.6, 0.6, 0.6), opacity=0.0)
+        self.bfill = imagewidget(parent=self.root, texture=gettexture(
+            'white'), size=pize, position=(0, 0), color=self.color, opacity=0.0)
         tby = pize[1] - tbh
-        self.tbw = imagewidget(parent=self.root, texture=gettexture('white'), size=(pize[0], tbh), position=(0, tby), color=(0.88, 0.88, 0.88), opacity=0.0)
+        self.tbw = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            pize[0], tbh), position=(0, tby), color=(0.88, 0.88, 0.88), opacity=0.0)
         ihx = margin * 0.5
         ihy = tby + (tbh - isz) / 2
-        self.ihd = imagewidget(parent=self.root, texture=gettexture('white'), size=(isz, isz), position=(ihx, ihy), color=(0.5, 0.5, 0.5), opacity=0.0)
+        self.ihd = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            isz, isz), position=(ihx, ihy), color=(0.5, 0.5, 0.5), opacity=0.0)
         esz = isz * 0.16
         ey = ihy + isz * 0.58
         elx = ihx + isz * 0.22
         erx = ihx + isz * 0.62
-        self.iel = imagewidget(parent=self.root, texture=gettexture('white'), size=(esz, esz), position=(elx, ey), color=self.color, opacity=0.0)
-        self.ier = imagewidget(parent=self.root, texture=gettexture('white'), size=(esz, esz), position=(erx, ey), color=self.color, opacity=0.0)
+        self.iel = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            esz, esz), position=(elx, ey), color=self.color, opacity=0.0)
+        self.ier = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            esz, esz), position=(erx, ey), color=self.color, opacity=0.0)
         mow = isz * 0.55
         moh = isz * 0.09
         mox = ihx + (isz - mow) / 2
         moy = ihy + isz * 0.2
-        self.imw = imagewidget(parent=self.root, texture=gettexture('white'), size=(mow, moh), position=(mox, moy), color=self.color, opacity=0.0)
+        self.imw = imagewidget(parent=self.root, texture=gettexture('white'), size=(
+            mow, moh), position=(mox, moy), color=self.color, opacity=0.0)
         tx = ihx + isz + 10
         tw = pize[0] - tx - margin - tbh
         self.tcol = (0.1, 0.1, 0.1)
-        self.twid = textwidget(parent=self.root, position=(tx, tby + tbh / 2), size=(0, 0), text=title, h_align='left', v_align='center', maxwidth=tw - 8, scale=0.85, color=(*self.tcol, 0.0))
+        self.twid = textwidget(parent=self.root, position=(tx, tby + tbh / 2), size=(0, 0), text=title,
+                               h_align='left', v_align='center', maxwidth=tw - 8, scale=0.85, color=(*self.tcol, 0.0))
         xsz = tbh * 0.9
         xins = (tbh - xsz) / 2
         self.xtc = (0.1, 0.1, 0.1)
-        self.xbtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.88, 0.88, 0.88), textcolor=(*self.xtc, 0.0), enable_sound=False, size=(xsz, xsz), position=(pize[0] - xsz - xins, tby + xins), label=SpecialChar.CLOSE.value, on_activate_call=self.dismiss, opacity=0.0)
+        self.xbtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.88, 0.88, 0.88), textcolor=(*self.xtc, 0.0), enable_sound=False, size=(
+            xsz, xsz), position=(pize[0] - xsz - xins, tby + xins), label=SpecialChar.CLOSE.value, on_activate_call=self.dismiss, opacity=0.0)
         btop = tby
         bbot = bsz[1] + margin * 2
         brect = rect or (margin, bbot, pize[0] - margin * 2, btop - bbot)
         self.bcol = (0.15, 0.15, 0.15)
-        self.bodyw = textwidget(parent=self.root, position=(brect[0] + brect[2] / 2, brect[1] + brect[3] / 2), size=(0, 0), text=text, scale=tscale, h_align='center', v_align='center', maxwidth=brect[2], color=(*self.bcol, 0.0))
+        self.bodyw = textwidget(parent=self.root, position=(brect[0] + brect[2] / 2, brect[1] + brect[3] / 2), size=(
+            0, 0), text=text, scale=tscale, h_align='center', v_align='center', maxwidth=brect[2], color=(*self.bcol, 0.0))
         self.margin = margin
         self.bgap = bgap
         self.fval = 0.0
@@ -2945,7 +2913,8 @@ class Dialog(Widget):
             cx = rip - bsz[0]
             self.ctc = (1, 1, 1)
             fx_, fw_ = bfit(cx, bsz[0])
-            self.cbtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.45, 0.45, 0.45), textcolor=(*self.ctc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=clab, text_scale=0.8, on_activate_call=CallPartial(self.press, ccall), opacity=fv)
+            self.cbtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.45, 0.45, 0.45), textcolor=(
+                *self.ctc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=clab, text_scale=0.8, on_activate_call=CallPartial(self.press, ccall), opacity=fv)
             ax = cx - bgap - bsz[0]
         else:
             ax = rip - bsz[0]
@@ -2953,14 +2922,16 @@ class Dialog(Widget):
         self.act = None
         if alab:
             fx_, fw_ = bfit(ax, bsz[0])
-            self.act = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.0, 0.0, 0.0), textcolor=(*self.atc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=alab, text_scale=0.8, on_activate_call=CallPartial(self.press, acall, self.keep), opacity=fv)
+            self.act = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.0, 0.0, 0.0), textcolor=(*self.atc, fv), enable_sound=False, size=(
+                fw_, bsz[1]), position=(fx_, bty), label=alab, text_scale=0.8, on_activate_call=CallPartial(self.press, acall, self.keep), opacity=fv)
         else:
             ax += bsz[0] + bgap
         self.ebtn = None
         if elab:
             self.etc = (1, 1, 1)
             fx_, fw_ = bfit(ax - bgap - bsz[0], bsz[0])
-            self.ebtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.3, 0.3, 0.3), textcolor=(*self.etc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=elab, text_scale=0.8, on_activate_call=CallPartial(self.press, ecall, True), opacity=fv)
+            self.ebtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.3, 0.3, 0.3), textcolor=(*self.etc, fv), enable_sound=False, size=(
+                fw_, bsz[1]), position=(fx_, bty), label=elab, text_scale=0.8, on_activate_call=CallPartial(self.press, ecall, True), opacity=fv)
 
     def ain(self):
         self.astart = self.BMN
@@ -3047,74 +3018,161 @@ class Dialog(Widget):
         self.life = None
         self.root.delete()
 
-class Bar(Widget):
 
-    def __init__(self, parent, size=(400, 20), position=(0, 0), value=0.0, color=(1, 1, 1)):
+class Trim(Widget):
+
+    HW = 12.0
+    HT = 30.0
+    CR = 4.0
+    FL = 2.0
+    MIN = 500.0
+    HC = (0.96, 0.96, 0.96)
+    HOT = (0.45, 0.78, 1.0)
+    GC = (0.2, 0.2, 0.2)
+
+    def __init__(self, parent, size, position, color):
         super().__init__()
         self.parent = parent
         self.size = size
-        self.value = value
+        self.ox = position[0]
         self.color = color
-        self.root = containerwidget(parent=parent, size=size, background=False, position=position)
-        pize = self.size
-        bcol = (0.05, 0.05, 0.05)
-        self.fimg(texture=gettexture('circle'), position=(0, 0), size=(pize[1], pize[1]), color=bcol)
-        self.fimg(texture=gettexture('circle'), position=(pize[0] - pize[1], 0), size=(pize[1], pize[1]), color=bcol)
-        self.fimg(texture=gettexture('white'), color=bcol, position=(pize[1] / 2, 0), size=(pize[0] - pize[1], pize[1]))
-        rim = pize[1] * 0.12
-        chunk = (pize[0] - rim * 2, pize[1] - rim * 2)
-        ecol = (0.55, 0.55, 0.55)
-        self.fimg(texture=gettexture('circle'), position=(rim, rim), size=(chunk[1], chunk[1]), color=ecol)
-        self.fimg(texture=gettexture('circle'), position=(rim + chunk[0] - chunk[1], rim), size=(chunk[1], chunk[1]), color=ecol)
-        self.fimg(texture=gettexture('white'), color=ecol, position=(rim + chunk[1] / 2, rim), size=(chunk[0] - chunk[1], chunk[1]))
-        self.chunk = chunk
-        self.rim = rim
-        self.buf = self.layer((0.8, 0.8, 0.8))
-        self.fill = self.layer(self.color)
+        self.use = size[0] - 2 * self.HW
+        self.T = self.a = self.b = 0.0
+        self.val = 0.0
         self.hold = False
-        nd = pize[1] * 1.35
-        self.nd = nd
-        self.nrim = self.fimg(texture=gettexture('circle'), position=(0, 0), size=(nd + 4, nd + 4), color=(0.05, 0.05, 0.05))
-        self.nub = self.fimg(texture=gettexture('circle'), position=(0, 0), size=(nd, nd), color=(1, 1, 1))
+        self.act = None
+        self.grab = 0.0
         self.tipon = False
-        self.tbg = self.fimg(texture=gettexture('white'), position=(0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
-        self.ttx = self.ftxt(position=(0, 0), size=(0, 0), text='', h_align='center', v_align='center', maxwidth=60, scale=0.7, color=(1, 1, 1))
-        self.setbuf(0.0)
-        self.setval(value)
+        self.root = containerwidget(parent=parent, size=size, background=False, position=position)
+        tex = gettexture('white')
+        hh = self.HT - 2 * self.FL
+        self.rail = self.fimg(texture=tex, position=(self.HW, self.FL),
+                              size=(self.use, hh), color=(0.06, 0.06, 0.06))
+        self.buf = self.fimg(texture=tex, position=(self.HW, self.FL),
+                             size=(0, hh), color=(0.42, 0.42, 0.42))
+        self.sel = self.fimg(texture=tex, position=(0, self.FL), size=(0, 0), color=(0.0, 0.27, 0.5))
+        self.fill = self.fimg(texture=tex, position=(0, self.FL), size=(0, 0), color=color)
+        self.top = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=self.HC)
+        self.bot = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=self.HC)
+        self.hrim = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(0.05, 0.05, 0.05))
+        self.head = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(1, 1, 1))
+        self.hl = self.mkhandle()
+        self.hr = self.mkhandle()
+        self.tbg = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
+        self.ttx = self.ftxt(position=(0, 0), size=(0, 0), text='', h_align='center',
+                             v_align='center', maxwidth=56, scale=0.7, color=(1, 1, 1))
 
-    def layer(self, color):
+    def mkhandle(self):
+        tex = gettexture('white')
+        cir = gettexture('circle')
+        kw = dict(position=(0, 0), size=(0, 0))
         return [
-            self.fimg(texture=gettexture('circle'), position=(0, 0), size=(0, 0), color=color),
-            self.fimg(texture=gettexture('white'), position=(0, 0), size=(0, 0), color=color),
-            self.fimg(texture=gettexture('circle'), position=(0, 0), size=(0, 0), color=color),
+            self.fimg(texture=tex, color=self.HC, **kw),
+            self.fimg(texture=tex, color=self.HC, **kw),
+            self.fimg(texture=cir, color=self.HC, **kw),
+            self.fimg(texture=cir, color=self.HC, **kw),
+            self.fimg(texture=tex, color=self.GC, **kw),
         ]
 
-    def draw(self, lay, value):
-        h = self.chunk[1]
-        if value <= 0.0:
-            for w in lay:
-                imagewidget(edit=w, size=(0, 0))
+    def tx(self, ms):
+        return self.HW + ms / self.T * self.use
+
+    def place(self, h, x0, left, col):
+        w, t, r = self.HW, self.HT, self.CR
+        if left:
+            mx, sx, cx = x0 + r, x0, x0
+        else:
+            mx, sx, cx = x0, x0 + w - r, x0 + w - 2 * r
+        imagewidget(edit=h[0], position=(mx, 0), size=(w - r, t), color=col)
+        imagewidget(edit=h[1], position=(sx, r), size=(r, t - 2 * r), color=col)
+        imagewidget(edit=h[2], position=(cx, t - 2 * r), size=(2 * r, 2 * r), color=col)
+        imagewidget(edit=h[3], position=(cx, 0), size=(2 * r, 2 * r), color=col)
+        imagewidget(edit=h[4], position=(x0 + w / 2 - 1, (t - 14) / 2), size=(2, 14))
+
+    def hide(self):
+        for w in (self.sel, self.fill, self.top, self.bot, self.hrim, self.head, *self.hl, *self.hr):
+            imagewidget(edit=w, size=(0, 0))
+
+    def setrange(self, T, a, b):
+        self.T = float(T)
+        self.a = float(a)
+        self.b = float(b)
+        self.redraw()
+
+    def redraw(self):
+        if self.T <= 0:
+            self.hide()
             return
-        w = max(h, self.chunk[0] * min(1.0, value))
-        imagewidget(edit=lay[0], position=(self.rim, self.rim), size=(h, h))
-        imagewidget(edit=lay[1], position=(self.rim + h / 2, self.rim), size=(max(0.0, w - h), h))
-        imagewidget(edit=lay[2], position=(self.rim + w - h, self.rim), size=(h, h))
+        xa, xb = self.tx(self.a), self.tx(self.b)
+        f, t = self.FL, self.HT
+        imagewidget(edit=self.sel, position=(xa, f), size=(xb - xa, t - 2 * f))
+        imagewidget(edit=self.top, position=(xa, t - f), size=(xb - xa, f))
+        imagewidget(edit=self.bot, position=(xa, 0), size=(xb - xa, f))
+        self.place(self.hl, xa - self.HW, True, self.HOT if self.act == 'a' else self.HC)
+        self.place(self.hr, xb, False, self.HOT if self.act == 'b' else self.HC)
+        self.drawval()
+
+    def drawval(self):
+        if self.T <= 0:
+            return None
+        xa, xb = self.tx(self.a), self.tx(self.b)
+        px = xa + (xb - xa) * max(0.0, min(1.0, self.val))
+        f, t = self.FL, self.HT
+        imagewidget(edit=self.fill, position=(xa, f), size=(px - xa, t - 2 * f))
+        if self.val > 0.0:
+            imagewidget(edit=self.hrim, position=(px - 2, 2), size=(4, t - 4))
+            imagewidget(edit=self.head, position=(px - 1, 3), size=(2, t - 6))
+        else:
+            imagewidget(edit=self.hrim, size=(0, 0))
+            imagewidget(edit=self.head, size=(0, 0))
+        return px
 
     def setval(self, value):
-        self.value = value
-        self.draw(self.fill, value)
+        self.val = value
         if not self.hold:
-            self.nubto(value)
-            self.tipoff()
+            self.drawval()
 
-    def nubx(self, value):
-        h = self.chunk[1]
-        return self.rim + max(h, self.chunk[0] * min(1.0, max(0.0, value))) - h / 2
+    def setpos(self, value):
+        self.val = value
+        return self.drawval()
 
-    def tipat(self, value, text):
-        tw, th = 46, 18
-        cx = self.nubx(value)
-        cy = self.size[1] / 2 + self.nd / 2 + 4 + th / 2 + 2
+    def setbuf(self, value):
+        imagewidget(edit=self.buf, size=(self.use * max(0.0, min(1.0, value)), self.HT - 2 * self.FL))
+
+    def hit(self, px):
+        if self.T <= 0:
+            return None
+        lx = px - self.ox
+        xa, xb = self.tx(self.a), self.tx(self.b)
+        ca, cb = xa - self.HW / 2, xb + self.HW / 2
+        da, db = abs(lx - ca), abs(lx - cb)
+        if min(da, db) <= self.HW / 2 + 14:
+            if da <= db:
+                self.grab = lx - ca
+                return 'a'
+            self.grab = lx - cb
+            return 'b'
+        if xa <= lx <= xb:
+            return 'seek'
+        return None
+
+    def drag(self, mode, px):
+        lx = px - self.ox - self.grab
+        mn = min(self.MIN, self.T / 2)
+        if mode == 'a':
+            t = (lx + self.HW / 2 - self.HW) / self.use * self.T
+            self.a = max(0.0, min(t, self.b - mn))
+            t, cx = self.a, self.tx(self.a) - self.HW / 2
+        else:
+            t = (lx - self.HW / 2 - self.HW) / self.use * self.T
+            self.b = min(self.T, max(t, self.a + mn))
+            t, cx = self.b, self.tx(self.b) + self.HW / 2
+        self.redraw()
+        return t, cx
+
+    def tipat(self, cx, text):
+        tw, th = 58, 18
+        cy = self.HT + 4 + th / 2
         imagewidget(edit=self.tbg, position=(cx - tw / 2, cy - th / 2), size=(tw, th))
         textwidget(edit=self.ttx, position=(cx, cy), text=text)
         self.tipon = True
@@ -3125,32 +3183,55 @@ class Bar(Widget):
             imagewidget(edit=self.tbg, size=(0, 0))
             textwidget(edit=self.ttx, text='')
 
-    def nubto(self, value):
-        cx = self.nubx(value)
-        cy = self.size[1] / 2
-        imagewidget(edit=self.nrim, position=(cx - self.nd / 2 - 2, cy - self.nd / 2 - 2))
-        imagewidget(edit=self.nub, position=(cx - self.nd / 2, cy - self.nd / 2))
-
-    def setbuf(self, value):
-        self.bufval = value
-        self.draw(self.buf, value)
-
 
 BH = 36
 WW, HH = 560, 577
 VX, VY, VW, VH = 16, 90, 528, 297 + BH
 
-# Analog: sized like the vanilla joystick (base D, thumb D/2, travel 0.3 D).
 PAD_D = 84.0
 PAD_C = (VX + 18 + PAD_D / 2, VY + BH + 14 + PAD_D / 2)
 PAD_TRAVEL = 0.3 * PAD_D
 
 
+class Strip(Base):
+
+    def __init__(s):
+        s.sv = SceneViewer(32, 32)
+        s.scrub = None
+        s.sx = 0.0
+
+    @property
+    def source(s):
+        return s.sv.source
+
+    def shutdown(s):
+        s.sv.shutdown()
+
+    def wants_presses(s):
+        return True
+
+    def handle_press(s, x, y):
+        blur()
+        s.scrub = trimdown(x)
+        s.sx = x
+
+    def handle_drag(s, x, y):
+        if s.scrub is not None:
+            s.sx = x
+            trimmove(s.scrub, x)
+
+    def handle_release(s):
+        m, s.scrub = s.scrub, None
+        if m is not None:
+            trimup(m, s.sx)
+
+
 class Vwr(Base):
-    def __init__(s, clip, secs, seek=0):
+    def __init__(s, clip, a, b, seek=0):
         s.sv = SceneViewer(256, 256)
         s.scrub = None
-        s.player = Player(s.sv, clip, secs, seek)
+        s.sx = 0.0
+        s.player = Player(s.sv, clip, a, b, seek)
         s.player.on_long = s.ring_long
         s.player.start()
 
@@ -3180,10 +3261,8 @@ class Vwr(Base):
     pad_base = None
     pad_thumb = None
 
-    # -- Analog -------------------------------------------------------
 
     def pad_make(s):
-        """Draw the analog (vanilla joystick look) into the dialog."""
         tex = gettexture('circle')
         s.pad_base = imagewidget(
             parent=St.root,
@@ -3240,7 +3319,6 @@ class Vwr(Base):
             except Exception:
                 pass
 
-    # -- Finger ring --------------------------------------------------
 
     def ring_down(s, x, y):
         c = (VX + min(max(x, 0.0), 1.0) * VW, VY + min(max(y, 0.0), 1.0) * VH)
@@ -3264,7 +3342,6 @@ class Vwr(Base):
             s.rg['d'] = -1
 
     def ring_long(s):
-        """The long press completed: the ring jiggles back to full size."""
         if s.rg is not None:
             s.rg['spring'] = True
             s.rg['v'] = 0.0
@@ -3293,7 +3370,6 @@ class Vwr(Base):
             r['v'] = (r['v'] + (1.0 - r['s']) * 0.16) * 0.8
             r['s'] += r['v']
         elif r['d'] > 0 and pr and not pr['drag'] and not pr['lp']:
-            # Slowly shrink in while the long press builds up.
             p = min(1.0, (monotonic() - pr['t']) / s.player.LONG)
             e = p * p * (3.0 - 2.0 * p)
             r['s'] += (1.0 - 0.45 * e - r['s']) * 0.35
@@ -3321,8 +3397,8 @@ class Vwr(Base):
     def handle_press(s, x, y):
         blur()
         if St.clip is not None and y * VH <= BH:
-            s.scrub = x
-            scrubto(x)
+            s.scrub = trimdown(x)
+            s.sx = x
             return
         if flashing():
             return
@@ -3341,8 +3417,8 @@ class Vwr(Base):
 
     def handle_drag(s, x, y):
         if s.scrub is not None:
-            s.scrub = x
-            scrubto(x)
+            s.sx = x
+            trimmove(s.scrub, x)
             return
         if s.pad:
             s.pad_set(VX + x * VW, VY + y * VH)
@@ -3354,11 +3430,8 @@ class Vwr(Base):
 
     def handle_release(s):
         if s.scrub is not None:
-            x, s.scrub = s.scrub, None
-            if St.bar is not None:
-                St.bar.hold = False
-                St.bar.tipoff()
-            seekgo(scrubfrac(x))
+            m, s.scrub = s.scrub, None
+            trimup(m, s.sx)
             return
         if s.pad:
             s.pad_end()
@@ -3389,8 +3462,10 @@ class St:
     clip = None
     player = None
     pic = None
-    step = None
-    secs = 10
+    ta = 0.0
+    tb = 0.0
+    t0 = (0.0, 0.0)
+    rlab = None
     path = None
     note = ''
     evt = None
@@ -3408,6 +3483,8 @@ class St:
     xev = None
     xrun = False
     zoom = 1.0
+    spic = None
+    sid = None
     btn = None
     stopic = None
     seekj = 0
@@ -3431,13 +3508,20 @@ def hook():
     cur = ui.live_depictions.get(tid)
     if cur is None or getattr(cur, 'rcp', False):
         return
+
     def maker(key, js):
         try:
             d = dataclass_from_json(Depiction, js)
+            if isinstance(d, CharacterViewerDepiction) and d.spaz == SMARK:
+                v = ui.viewers.get(key, Strip)
+                if v is None and St.root is not None:
+                    v = Strip()
+                    ui.viewers.add(key, v)
+                return v
             if isinstance(d, CharacterViewerDepiction) and d.spaz == MARK:
                 v = ui.viewers.get(key, Vwr)
                 if v is None and St.clip is not None and St.root is not None:
-                    v = Vwr(St.clip, St.secs, St.seekj)
+                    v = Vwr(St.clip, St.ta, St.tb, St.seekj)
                     St.player = v.player
                     ui.viewers.add(key, v)
                 return v
@@ -3492,7 +3576,16 @@ def shut(*_):
     d, St.dlg = St.dlg, None
     St.snow = None
     St.scant = None
-    St.root = St.status = St.step = St.bar = St.tlab = None
+    if St.spic is not None and St.spic.exists():
+        St.spic.delete()
+    St.spic = None
+    if St.sid is not None:
+        try:
+            app.ui_v1.viewers.remove(St.sid)
+        except Exception:
+            pass
+        St.sid = None
+    St.root = St.status = St.rlab = St.bar = St.tlab = None
     St.strip = []
     St.btn = St.stopic = St.astep = None
     St.playing = St.fin = False
@@ -3504,13 +3597,11 @@ HINT = 'Drag: look. Analog: fly. Long press a spaz: follow it (elsewhere: stop).
 
 
 def say(text=''):
-    # Line 1 is always the control hint; line 2 is the latest event notice.
     if St.status is not None and St.status.exists():
         textwidget(edit=St.status, text=f'{HINT}\n{text}')
 
 
 def notice(msg, secs=3.0):
-    """An event notice: shown on line 2 for a few seconds."""
     St.evt = (msg, monotonic() + secs)
     say(msg)
 
@@ -3528,7 +3619,8 @@ def setbtn(on):
 
 BX = VX + 40
 BW = VW - 40 - 100
-BY = VY + 10
+BT = Trim.HT
+BY = VY + (BH - BT) / 2
 
 
 def ctl():
@@ -3546,14 +3638,20 @@ def ctl():
             St.bar.root.delete()
         old.extend(w for w, _, _ in St.bar.fx)
     d.fx = [e for e in d.fx if e[0] not in old]
-    bg = d.fimg(texture=gettexture('white'), position=(VX, VY), size=(VW, BH), color=(0, 0, 0), opacity=0.55)
-    St.btn = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1), enable_sound=False, size=(28, 28), position=(VX + 6, VY + 4), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle)
-    St.stopic = d.fimg(texture=gettexture('white'), position=(VX + 15, VY + 13), size=(10, 10), color=(1, 1, 1), opacity=0.0)
-    St.bar = Bar(parent=d.root, position=(BX, BY), size=(BW, 16), color=(0.0, 0.47, 0.84))
+    bg = d.fimg(texture=gettexture('white'), position=(VX, VY),
+                size=(VW, BH), color=(0, 0, 0), opacity=0.55)
+    St.btn = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1), enable_sound=False, size=(
+        28, 28), position=(VX + 6, VY + 4), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle)
+    St.stopic = d.fimg(texture=gettexture('white'), position=(
+        VX + 15, VY + 13), size=(10, 10), color=(1, 1, 1), opacity=0.0)
+    St.bar = Trim(parent=d.root, position=(BX, BY), size=(BW, BT), color=(0.0, 0.47, 0.84))
     d.kids.append(St.bar)
-    St.tlab = d.ftxt(position=(VX + VW - 8, VY + BH / 2), size=(0, 0), text='0:00 / 0:00', h_align='right', v_align='center', maxwidth=84, scale=0.7, color=(1, 1, 1))
+    St.tlab = d.ftxt(position=(VX + VW - 8, VY + BH / 2), size=(0, 0), text='0:00 / 0:00',
+                     h_align='right', v_align='center', maxwidth=84, scale=0.7, color=(1, 1, 1))
     St.strip = [bg, St.btn, St.stopic, St.tlab]
     p = St.player
+    if St.clip is not None:
+        St.bar.setrange(St.clip.ms, St.ta, St.tb)
     if p is not None and St.pic is not None and St.pic.exists():
         St.bar.setval(1.0 if St.over else min(1.0, p.sd / max(1, p.np)))
         textwidget(edit=St.tlab, text=f'{clk(p.sd * 8)} / {clk(p.np * 8)}')
@@ -3562,8 +3660,28 @@ def ctl():
     setbtn(St.playing)
 
 
+def clkt(ms):
+    ms = max(0, int(ms))
+    return f'{ms // 60000}:{ms // 1000 % 60:02d}.{ms // 100 % 10}'
+
+
+def rlabel():
+    w = St.rlab
+    if w is None or not w.exists():
+        return
+    if St.clip is None:
+        textwidget(edit=w, text='')
+    else:
+        textwidget(edit=w, text=f'{clkt(St.ta)} - {clkt(St.tb)}   ({(St.tb - St.ta) / 1000:.1f}s)')
+
+
 def scrubfrac(x):
-    return max(0.0, min(1.0, (VX + x * VW - BX) / BW))
+    b = St.bar
+    if b is None or b.T <= 0:
+        return 0.0
+    lx = VX + x * VW - b.ox
+    xa, xb = b.tx(b.a), b.tx(b.b)
+    return max(0.0, min(1.0, (lx - xa) / max(1e-6, xb - xa)))
 
 
 def scrubto(x):
@@ -3572,8 +3690,63 @@ def scrubto(x):
     if St.bar is None or p is None:
         return
     St.bar.hold = True
-    St.bar.nubto(f)
-    St.bar.tipat(f, clk(f * p.np * 8))
+    St.bar.tipat(St.bar.setpos(f), clk(f * p.np * 8))
+
+
+def trimdown(x):
+    b = St.bar
+    if b is None or St.clip is None:
+        return 'none'
+    m = b.hit(VX + x * VW)
+    if m in ('a', 'b'):
+        St.t0 = (St.ta, St.tb)
+        b.act = m
+        b.hold = True
+        b.redraw()
+        trimmove(m, x)
+    elif m == 'seek':
+        scrubto(x)
+    return m or 'none'
+
+
+def trimmove(m, x):
+    b = St.bar
+    if b is None:
+        return
+    if m in ('a', 'b'):
+        t, cx = b.drag(m, VX + x * VW)
+        St.ta, St.tb = b.a, b.b
+        rlabel()
+        b.tipat(cx, clkt(t))
+    elif m == 'seek':
+        scrubto(x)
+
+
+def trimup(m, x):
+    b = St.bar
+    if b is None:
+        return
+    b.hold = False
+    b.tipoff()
+    if m == 'seek':
+        seekgo(scrubfrac(x))
+        return
+    if m not in ('a', 'b'):
+        return
+    b.act = None
+    b.redraw()
+    if (St.ta, St.tb) == St.t0:
+        return
+    St.seekj = 0
+    p = St.player
+    if St.playing and p is not None and St.clip is not None:
+        St.cam0 = p.camsave()
+        notice('Trimmed.', 1.0)
+        apptimer(0.05, CallPartial(show, St.clip, St.token))
+    else:
+        b.setval(0.0)
+        if St.tlab is not None and St.tlab.exists():
+            textwidget(edit=St.tlab, text=f'0:00 / {clk(St.tb - St.ta)}')
 
 
 def seekgo(frac):
@@ -3583,7 +3756,7 @@ def seekgo(frac):
     St.seekj = p.seekframe(frac)
     St.cam0 = p.camsave()
     notice('Seeking ...', 1.0)
-    apptimer(0.05, CallPartial(show, St.clip, St.secs, St.token))
+    apptimer(0.05, CallPartial(show, St.clip, St.token))
 
 
 def over(msg='Finished.'):
@@ -3625,7 +3798,9 @@ def poll():
     a, b = p.status().split('\n')
     e = p.tope(1)
     ev = St.evt
-    if ev is not None and monotonic() < ev[1]:
+    if p.done:
+        pass
+    elif ev is not None and monotonic() < ev[1]:
         say(ev[0])
     else:
         say(St.note or (e[0] if e else b))
@@ -3637,9 +3812,9 @@ def poll():
         St.wait += 1
         if St.wait > 5:
             St.fin = True
-            St.bar.setval(1.0)
-            textwidget(edit=St.tlab, text=f'{clk(p.np * 8)} / {clk(p.np * 8)}')
-            say('Playback finished.')
+            St.seekj = 0
+            St.cam0 = p.camsave()
+            apptimer(0.05, CallPartial(show, St.clip, St.token))
 
 
 def scanpoll():
@@ -3655,15 +3830,15 @@ def go():
     if St.clip is None:
         say('Still reading the replay ...')
         return
-    St.secs = St.step.read()
     St.seekj = 0
     St.cam0 = None
     say('Getting the scene ready ...')
-    apptimer(0.1, CallPartial(show, St.clip, St.secs, St.token))
+    apptimer(0.1, CallPartial(show, St.clip, St.token))
 
 
 def fname(raw, default):
-    n = ''.join(c for c in (raw or '') if c not in '\\/:*?"<>|' and ord(c) >= 32).strip().rstrip('.').strip()
+    n = ''.join(c for c in (raw or '') if c not in '\\/:*?"<>|' and ord(c)
+                >= 32).strip().rstrip('.').strip()
     if n.lower().endswith('.brp'):
         n = n[:-4].rstrip()
     n = n or default
@@ -3681,15 +3856,15 @@ def exp():
     if St.clip is None:
         say('still reading the replay ...')
         return
-    St.secs = secs = St.step.read()
+    a, b = St.ta, St.tb
     clip = St.clip
     act = St.acts[St.actidx] if St.acts and St.actidx < len(St.acts) else None
-    default = f'Flashback {secs}s {strftime("%m-%d %H.%M.%S")}'
+    default = f'Flashback {round((b - a) / 1000)}s {strftime("%m-%d %H.%M.%S")}'
     xd = Dialog(
         title='Export',
         text='',
         alab='Export',
-        acall=CallPartial(xgo, secs, default, clip, act),
+        acall=CallPartial(xgo, a, b, default, clip, act),
         clab='Cancel',
         size=(400, 210),
         keep=True,
@@ -3700,15 +3875,18 @@ def exp():
     St.xdlg = xd
     ink = (0.15, 0.15, 0.15)
     xd.s1 = [
-        xd.ftxt(position=(16, 160), size=(0, 0), text='File name', h_align='left', v_align='center', maxwidth=200, scale=0.8, color=ink),
-        xd.ftxt(position=(16, 90), size=(0, 0), text='.brp is added automatically', h_align='left', v_align='center', maxwidth=368, scale=0.5, color=(0.4, 0.4, 0.4)),
+        xd.ftxt(position=(16, 160), size=(0, 0), text='File name', h_align='left',
+                v_align='center', maxwidth=200, scale=0.8, color=ink),
+        xd.ftxt(position=(16, 90), size=(0, 0), text='.brp is added automatically',
+                h_align='left', v_align='center', maxwidth=368, scale=0.5, color=(0.4, 0.4, 0.4)),
     ]
-    xd.tb = TextBox(xd.root, text=default, hint='File name', position=(16, 104), size=(368, 40), scale=0.9)
+    xd.tb = TextBox(xd.root, text=default, hint='File name',
+                    position=(16, 104), size=(368, 40), scale=0.9)
     xd.kids.append(xd.tb)
     xd.tb.fade(xd.fval)
 
 
-def xgo(secs, default, clip, act):
+def xgo(a, b, default, clip, act):
     xd = St.xdlg
     if xd is None or St.xrun or not xd.root.exists():
         return
@@ -3719,14 +3897,17 @@ def xgo(secs, default, clip, act):
     for w in xd.s1:
         if w.exists():
             w.delete()
-    textwidget(edit=xd.bodyw, text=f'Exporting the last {secs}s ...\n{name}')
+    textwidget(edit=xd.bodyw, text=f'Exporting {clkt(a)} - {clkt(b)} ({(b - a) / 1000:.1f}s) ...\n{name}')
     xd.mkbtns(None, None, 'Cancel', None, None, None)
     ev = Event()
     St.xev = ev
     St.xrun = True
-    ms = cut(clip, secs)[1] + (act.t0 if act is not None else 0)
+    t0 = act.t0 if act is not None else 0
+    fi, cm, fe, em = cut(clip, a, b)
+    ms = cm + t0
+    end = em + t0 if fe < len(clip.ts) else None
     until = (act.sid, act.nth) if act is not None and not act.cur else None
-    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until), daemon=True).start()
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end), daemon=True).start()
 
 
 def xgone():
@@ -3738,9 +3919,9 @@ def xgone():
     St.xev = None
 
 
-def xwork(src, out, ms, size, ev, tok, until=None):
+def xwork(src, out, ms, size, ev, tok, until=None, end=None):
     try:
-        xport(src, out, ms, size, ev, until)
+        xport(src, out, ms, size, ev, until, end)
         if ev.is_set():
             try:
                 remove(out)
@@ -3843,12 +4024,15 @@ def tv(dlg):
     for r in range(12):
         for c in range(22):
             g = random()
-            St.sq.append(dlg.fimg(texture=gettexture('white'), position=(VX + c * cw, VY + r * ch), size=(cw - 1, ch - 1), color=(g, g, g)))
+            St.sq.append(dlg.fimg(texture=gettexture('white'), position=(
+                VX + c * cw, VY + r * ch), size=(cw - 1, ch - 1), color=(g, g, g)))
     cx = VX + VW / 2
     cy = VY + VH / 2
-    dlg.fimg(texture=gettexture('white'), position=(cx - 220, cy - 56), size=(440, 112), color=(0, 0, 0), opacity=0.75)
+    dlg.fimg(texture=gettexture('white'), position=(cx - 220, cy - 56),
+             size=(440, 112), color=(0, 0, 0), opacity=0.75)
     dlg.fimg(texture=gettexture('tv'), position=(cx - 200, cy - 36), size=(72, 72))
-    dlg.ftxt(position=(cx - 112, cy), size=(0, 0), text='FLASHBACK', big=True, h_align='left', v_align='center', maxwidth=312, scale=4.0, color=(1, 1, 1))
+    dlg.ftxt(position=(cx - 112, cy), size=(0, 0), text='FLASHBACK', big=True,
+             h_align='left', v_align='center', maxwidth=312, scale=4.0, color=(1, 1, 1))
 
 
 def opn(*_):
@@ -3878,14 +4062,29 @@ def opn(*_):
         y = HH - 36 - 12 - 44
         y2 = y - 52
         ink = (0.15, 0.15, 0.15)
-        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Activity', h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
-        St.astep = ActPicker(dlg.root, ['Reading ...'], y - 8, position=(170, y), size=(WW - 186, 44), on_value_change=pickact)
+        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Activity', h_align='left',
+                 v_align='center', maxwidth=150, scale=0.9, color=ink)
+        St.astep = ActPicker(dlg.root, ['Reading ...'], y - 8,
+                             position=(170, y), size=(WW - 186, 44), on_value_change=pickact)
         dlg.kids.append(St.astep)
-        dlg.ftxt(position=(16, y2 + 22), size=(0, 0), text='Replay the last', h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
-        St.step = SecBox(dlg.root, hint='', position=(170, y2), size=(84, 44), clearable=False)
-        dlg.kids.append(St.step)
-        dlg.ftxt(position=(266, y2 + 22), size=(0, 0), text='seconds', h_align='left', v_align='center', maxwidth=120, scale=0.9, color=ink)
+        dlg.ftxt(position=(16, y2 + 22), size=(0, 0), text='Selected clip',
+                 h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
+        St.rlab = dlg.ftxt(position=(170, y2 + 22), size=(0, 0), text='',
+                           h_align='left', v_align='center', maxwidth=WW - 186, scale=0.9, color=ink)
         tv(dlg)
+        St.sid = f'{SKEY}|{tyid()}'
+        app.ui_v1.viewers.add(St.sid, Strip())
+        St.spic = imagewidget(
+            parent=dlg.root,
+            position=(VX, VY),
+            size=(VW, BH),
+            depiction_key=SKEY,
+            depiction_take_input=True,
+            depiction_small_placeholder=True,
+            depiction_overlay=True,
+            depiction_backing_color=(0.0, 0.0, 0.0, 0.0),
+            depiction=dataclass_to_json(CharacterViewerDepiction(spaz=SMARK)),
+        )
         St.snow = AppTimer(1 / 30, snow, repeat=True)
         St.strip = []
         St.bar = St.btn = St.stopic = St.tlab = None
@@ -3896,6 +4095,7 @@ def opn(*_):
         St.evt = None
         St.cam0 = None
         St.clip = None
+        St.ta = St.tb = 0.0
         St.acts = []
         St.actidx = 0
         St.cache = {}
@@ -3948,12 +4148,12 @@ def lab(a, i):
 def useclip(clip, what):
     St.clip = clip
     St.seekj = 0
-    top = max(1, int(clip.ms / 1000))
-    St.secs = top
-    St.step.setmax(top)
+    St.ta, St.tb = 0.0, float(clip.ms)
+    St.bar.setrange(clip.ms, St.ta, St.tb)
     St.bar.setval(0.0)
-    textwidget(edit=St.tlab, text='0:00 / 0:00')
-    say(f'{top}s {what}. Press play to watch it.')
+    textwidget(edit=St.tlab, text=f'0:00 / {clk(clip.ms)}')
+    rlabel()
+    say(f'{max(1, int(clip.ms / 1000))}s {what}. Drag the handles to trim, then press play.')
 
 
 def pickact(idx, _):
@@ -3968,12 +4168,15 @@ def pickact(idx, _):
         useclip(c, 'in this activity')
         return
     St.clip = None
-    St.step.setmax(0)
+    St.ta = St.tb = 0.0
+    St.bar.setrange(0, 0, 0)
+    rlabel()
     St.prog = [0.0]
     St.bar.setbuf(0.0)
     St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
     say('Reading this activity ...')
-    Thread(target=awork, args=(St.path, St.size, St.acts[idx], idx, St.token, St.prog), daemon=True).start()
+    Thread(target=awork, args=(St.path, St.size,
+           St.acts[idx], idx, St.token, St.prog), daemon=True).start()
 
 
 def awork(path, size, act, idx, tok, prog):
@@ -4003,13 +4206,13 @@ def afin(tok, idx, res):
     useclip(res[1], 'in this activity')
 
 
-def show(clip, secs, tok):
+def show(clip, tok):
     if tok != St.token or St.root is None or not St.root.exists():
         return
     try:
         drop()
         St.snow = None
-        viewer = Vwr(clip, secs, St.seekj)
+        viewer = Vwr(clip, St.ta, St.tb, St.seekj)
         St.player = viewer.player
         St.vid = f'{KEY}|{tyid()}'
         app.ui_v1.viewers.add(St.vid, viewer)
@@ -4058,6 +4261,8 @@ def patch():
 
 # ba_meta require api 9
 # ba_meta export babase.Plugin
+
+
 class byBordd(Plugin):
     def on_app_running(s):
         patch()
