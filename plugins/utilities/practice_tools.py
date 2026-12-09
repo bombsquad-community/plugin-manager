@@ -56,7 +56,6 @@ import babase
 import bascenev1 as bs
 import bascenev1lib
 import bauiv1 as bui
-from bauiv1lib import mainmenu
 from babase import app, Plugin
 from bascenev1lib.actor.powerupbox import PowerupBox, PowerupBoxFactory
 from bascenev1lib.actor.bomb import Bomb
@@ -81,7 +80,18 @@ from bauiv1lib.tabs import TabRow
 if TYPE_CHECKING:
     from typing import Any, Sequence, Callable, Optional
 
-version = '3.0'
+version = '3.0.1'
+
+plugman = dict(
+    plugin_name='practice_tools',
+    description='Powerful and comprehensive tools for practice purposes. Practice tabs can be accessed through party window.',
+    external_url='https://www.youtube.com/watch?v=7BeCcIYSXd0&t=113s&ab_channel=BOMBsquadlife',
+    authors=[
+        {'name': 'Cross Joy', 'email': 'cross.joy.official@gmail.com',
+            'discord': 'crossjoy', 'github': 'CrossJoy'},
+    ],
+    version=version,
+)
 
 
 class ConfigLoader:
@@ -154,15 +164,8 @@ def main(plugin: Plugin) -> None:
     redefine_class(OriginalPartyWindow, PartyWindow)
 
 
-class NewMainMenuWindow(mainmenu.MainMenuWindow):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Display chat icon, but if user open/close gather it may disappear
-        bui.set_party_window_open(True)
-
-
 # ba_meta require api 9
-# ba_meta export plugin
+# ba_meta export babase.Plugin
 class Practice(Plugin):
     __version__ = version
 
@@ -175,7 +178,6 @@ class Practice(Plugin):
                 color=(.8, .1, .1))
             raise RuntimeError(
                 'sad')
-        mainmenu.MainMenuWindow = NewMainMenuWindow
         config_loader = ConfigLoader()
         config_loader.load_configs()
         return main(self)
@@ -1664,14 +1666,12 @@ class PracticeWindow(bui.Window):
         OTHERS = 'others'
 
     def __del__(self):
-        bui.set_party_window_open(True)
         self.activity.globalsnode.paused = False
 
     def __init__(self,
                  transition: Optional[str] = 'in_right'):
 
         self.activity = bs.get_foreground_host_activity()
-        bui.set_party_window_open(False)
         if babase.app.config.get("pause"):
             self.activity.globalsnode.paused = True
         uiscale = bui.app.ui_v1.uiscale
@@ -1917,18 +1917,6 @@ class PracticeWindow(bui.Window):
 
         except Exception:
             logging.exception('Error restoring state for %s.', self)
-
-
-org_begin = bs._activity.Activity.on_begin
-
-
-def new_begin(self):
-    """Runs when game is began."""
-    org_begin(self)
-    bui.set_party_window_open(True)
-
-
-bs._activity.Activity.on_begin = new_begin
 
 
 class BotPicker(popup.PopupWindow):
