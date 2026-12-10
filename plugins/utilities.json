@@ -2910,6 +2910,21 @@
           "md5sum": "33fcae0c5da7304017cf794e6cf04c4c"
         }
       }
+    },
+    "flashback": {
+      "description": "Adds a button to pause menu to play or export a trimmed clip from your last replay.",
+      "external_url": "https://BroBordd.github.io/byBordd",
+      "authors": [
+        {
+          "name": "BrotherBoard",
+          "email": "brobordd@gmail.com",
+          "discord": "BrotherBoard",
+          "github": "BroBordd"
+        }
+      ],
+      "versions": {
+        "1.0.0": null
+      }
     }
   }
 }

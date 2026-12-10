@@ -2802,7 +2802,6 @@ class Player:
         if s.follow is not None:
             s.unfollow('Stopped following (jumped).')
 
-
     def padstep(s):
         v = s.padv
         if not v or v[0] * v[0] + v[1] * v[1] < 1e-4:
@@ -2828,7 +2827,6 @@ class Player:
         got = [new[i] - s.gp[i] for i in range(3)]
         s.gp = new
         s.gt = [s.gt[i] + got[i] for i in range(3)]
-
 
     PICK_MIN = 2.5
     PICK_SLOPE = 0.15
@@ -3739,7 +3737,8 @@ class Trim(Widget):
         self.head = seg((1, 1, 1))
         self.hl = self.mkhandle()
         self.hr = self.mkhandle()
-        self.tbg = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
+        self.tbg = self.fimg(texture=tex, position=(
+            0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
         self.ttx = self.ftxt(position=(0, 0), size=(0, 0), text='', h_align='center',
                              v_align='center', maxwidth=56, scale=0.7, color=(1, 1, 1))
         self.layout()
@@ -3970,7 +3969,6 @@ class Vwr(Base):
     pad_base = None
     pad_thumb = None
 
-
     def pad_make(s):
         tex = gettexture('circle')
         s.pad_base = imagewidget(
@@ -4027,7 +4025,6 @@ class Vwr(Base):
                     imagewidget(edit=w, opacity=o if on else 0.0)
             except Exception:
                 pass
-
 
     def ring_down(s, x, y):
         c = (VX + min(max(x, 0.0), 1.0) * VW, VY + min(max(y, 0.0), 1.0) * VH)
@@ -4900,7 +4897,8 @@ def xgo(a, b, default, clip, act):
     for w in xd.s1:
         if w.exists():
             w.delete()
-    textwidget(edit=xd.bodyw, text=f'Exporting {clkt(a)} - {clkt(b)} ({(b - a) / 1000:.1f}s) ...\n{name}')
+    textwidget(edit=xd.bodyw,
+               text=f'Exporting {clkt(a)} - {clkt(b)} ({(b - a) / 1000:.1f}s) ...\n{name}')
     xd.mkbtns(None, None, 'Cancel', None, None, None)
     ev = Event()
     St.xev = ev
@@ -4917,7 +4915,8 @@ def xgo(a, b, default, clip, act):
         except Exception:
             exception('subplan')
     keys = bool(getattr(xd, 'keys', True))
-    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys), daemon=True).start()
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token,
+           until, end, plan, clip.scene, keys), daemon=True).start()
 
 
 def xgone():
@@ -5295,8 +5294,8 @@ def patch():
 
 
 class byBordd(Plugin):
-    has_settings_ui = lambda s: True
-    show_settings_ui = lambda s, w: opn()
+    def has_settings_ui(s): return True
+    def show_settings_ui(s, w): return opn()
 
     def on_app_running(s):
         patch()
