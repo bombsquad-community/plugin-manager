@@ -65,7 +65,7 @@ plugman = dict(
         },
     ],
     version='1.0.0',
-    min_engine_build=23026,
+    min_engine_build=23068,
 )
 
 
