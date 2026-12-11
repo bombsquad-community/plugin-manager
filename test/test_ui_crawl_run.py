@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,8 @@ if str(CRAWL_DIR) not in sys.path:
 
 import run  # noqa: E402
 
+WORKFLOW = pathlib.Path(__file__).resolve().parents[1] / ".github/workflows/ui-crawl.yml"
+IMAGE = "ghcr.io/a/b:debug_v1.8.10_x86_64@sha256:" + "0" * 64
 DONE = "print('@@CRAWL {\"k\": \"done\"}', flush=True)\n"
 SAVE_CLICK = "open('box/state.jsonl', 'a').write('{\"click\": \"x\"}\\n')\n"
 
@@ -92,7 +95,7 @@ class TestSupervise(TempDirTestCase):
 class TestDockerCommand(TempDirTestCase):
     def build(self, assets, network):
         return run.docker_command(
-            run.IMAGE, "n", self.dir / "run", self.dir / "src", assets, network=network)
+            IMAGE, "n", self.dir / "run", self.dir / "src", assets, network=network)
 
     def option(self, cmd, name):
         return cmd[cmd.index(name) + 1]
@@ -126,12 +129,24 @@ class TestDockerCommand(TempDirTestCase):
         self.assertEqual(self.mounts(cmd, read_only=True), ["/src"])
 
     def test_image_is_pinned_by_digest(self):
-        self.assertRegex(run.IMAGE, r"@sha256:[0-9a-f]{64}$")
+        images = re.findall(r"^\s*UI_CRAWL_IMAGE: (.*)$", WORKFLOW.read_text(), re.MULTILINE)
+        self.assertEqual(len(images), 1)
+        self.assertRegex(images[0], r"^\S+:\S+@sha256:[0-9a-f]{64}$")
+
+    def test_build_is_read_from_the_tag(self):
+        self.assertEqual(run.build_of(IMAGE), "1.8.10")
+        self.assertEqual(run.build_of("a/b:debug_nightly_x86_64"), "debug_nightly_x86_64")
+        self.assertEqual(run.build_of("localhost:5000/b"), "localhost:5000/b")
+
+    def test_each_image_gets_its_own_assets(self):
+        one, two = run.local_tag(IMAGE), run.local_tag("other:latest")
+        self.assertNotEqual(run.assets_dir(self.dir, one), run.assets_dir(self.dir, two))
+        self.assertEqual(run.assets_dir(self.dir, one).parent, self.dir / "assets-cache")
 
     def test_each_image_gets_its_own_local_tag(self):
-        self.assertRegex(run.local_tag(run.IMAGE), r"^ui-crawl-game:[0-9a-f]{12}$")
-        self.assertEqual(run.local_tag(run.IMAGE), run.local_tag(run.IMAGE))
-        self.assertNotEqual(run.local_tag(run.IMAGE), run.local_tag("other:latest"))
+        self.assertRegex(run.local_tag(IMAGE), r"^ui-crawl-game:[0-9a-f]{12}$")
+        self.assertEqual(run.local_tag(IMAGE), run.local_tag(IMAGE))
+        self.assertNotEqual(run.local_tag(IMAGE), run.local_tag("other:latest"))
 
 
 class TestCatalog(TempDirTestCase):
@@ -146,8 +161,8 @@ class TestCatalog(TempDirTestCase):
 
 class TestCrawl(TempDirTestCase):
     def crawl(self, **kwargs):
-        (self.dir / "assets-cache/assets").mkdir(parents=True)
-        (self.dir / "assets-cache/manifest.json").write_text("{}")
+        (self.dir / "assets-cache/img/assets").mkdir(parents=True)
+        (self.dir / "assets-cache/img/manifest.json").write_text("{}")
         plugin = self.dir / "a.py"
         plugin.write_text("# ba_meta require api 9\n")
         self.calls = []
@@ -211,7 +226,7 @@ class TestCrawlAll(TempDirTestCase):
         output = io.StringIO()
         with mock.patch.object(run, "crawl", self.fake_crawl), \
                 contextlib.redirect_stdout(output):
-            code = run.crawl_all("img", self.dir, self.dir / "src")
+            code = run.crawl_all("img", self.dir, self.dir / "src", "1.8.10")
         self.output = output.getvalue()
         self.report = json.loads((self.dir / "report/report.json").read_text())
         return code

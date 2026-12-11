@@ -4,6 +4,9 @@
     python test/ui_crawl/run.py fill     # download the game's assets, once
     python test/ui_crawl/run.py crawl    # do every run and write the report
 
+The image is set in .github/workflows/ui-crawl.yml. To run this locally, pass it with
+--image or the UI_CRAWL_IMAGE environment variable.
+
 Plugins are third-party code, so the game runs in a container with no network and
 no access to anything but its own run folder. Don't loosen docker_command(), and
 don't use the engine's docker-compose.yml: it runs the container as privileged.
@@ -26,12 +29,6 @@ import time
 
 import report
 
-# The engine's debug GUI build. The digest pins it, the tag is for people.
-IMAGE = (
-    "ghcr.io/efroemling/ballistica/bombsquad_gui:debug_v1.8.10_x86_64"
-    "@sha256:714c0bda5218096a72e3d47e9fb42d55f746526c2d771fb39caf956283f2470c"
-)
-BUILD = "1.8.10"
 # Time limits in seconds, and how many plugins to run alone at once.
 FULL_RUN = 25 * 60
 SHORT_RUN = 7 * 60
@@ -66,6 +63,18 @@ def wait():
 babase.app.set_intent(babase.AppIntentDefault())
 babase.apptimer(1.0, wait)
 """
+
+
+def build_of(image):
+    """Return the game version from an image's tag, such as "1.8.10"."""
+    tag = image.split("@")[0].rsplit("/", 1)[-1].partition(":")[2]
+    version = re.search(r"v(\d+(?:\.\d+)+)", tag)
+    return version[1] if version else tag or image
+
+
+def assets_dir(work, image):
+    """Return the folder of an image's assets, given the name of our copy of it."""
+    return work / "assets-cache" / image.rsplit(":", 1)[-1]
 
 
 def local_tag(image):
@@ -200,7 +209,7 @@ def catalog(src):
 def crawl(name, plugins, image, work, src, maxsecs, canary=False):
     """Crawl the UI with the given plugin files installed and return a report.Run."""
     run_dir = new_run_dir(work, name)
-    assets = work / "assets-cache/assets"
+    assets = assets_dir(work, image) / "assets"
     shutil.copy(assets.parent / "manifest.json", run_dir / "box/cache")
     here = pathlib.Path(__file__).resolve().parent
     mods = run_dir / "box/cfg/mods"
@@ -235,7 +244,7 @@ def start_stock(image, work, name, network, assets=None):
 
 def fill_cache(image, work):
     """Let the game download its assets, unless an earlier call already did."""
-    cache = work / "assets-cache"
+    cache = assets_dir(work, image)
     if (cache / "manifest.json").exists():
         print("assets: already downloaded")
         return
@@ -256,7 +265,7 @@ def _print_run(run):
           f" {len(run.errors)} distinct errors, {run.seconds:.0f}s", flush=True)
 
 
-def crawl_all(image, work, src):
+def crawl_all(image, work, src, build):
     """Do every run and write the report to <work>/report. Returns the exit code.
 
     Errors from plugins don't make it fail, only a result that can't be trusted.
@@ -283,7 +292,7 @@ def crawl_all(image, work, src):
                     alone[name] = future.result()
                 else:
                     print(f"alone-{name}: failed, {type(future.exception()).__name__}")
-    report.write_report(work / "report", baseline, full, alone, BUILD)
+    report.write_report(work / "report", baseline, full, alone, build)
     found = report.problems(baseline, full)
     for problem in found:
         print(f"Can't trust this result: {problem}")
@@ -296,8 +305,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("pull", "fill", "crawl"))
     parser.add_argument("--work", type=pathlib.Path, default=default_work)
-    parser.add_argument("--image", default=IMAGE)
+    parser.add_argument("--image", default=os.environ.get("UI_CRAWL_IMAGE"),
+                        help="the game's Docker image, or set UI_CRAWL_IMAGE")
     args = parser.parse_args()
+    if not args.image:
+        parser.error("no image given, see UI_CRAWL_IMAGE in .github/workflows/ui-crawl.yml")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if args.command == "pull":
@@ -305,7 +317,7 @@ def main():
     elif args.command == "fill":
         fill_cache(local_tag(args.image), work)
     else:
-        return crawl_all(local_tag(args.image), work, REPO_ROOT)
+        return crawl_all(local_tag(args.image), work, REPO_ROOT, build_of(args.image))
     return 0
 
 

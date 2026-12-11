@@ -29,6 +29,14 @@ jobs:
     if: github.event_name != 'schedule' || github.repository == 'bombsquad-community/plugin-manager'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      # The game to test. This is the only line to change for a new version.
+      #
+      # Tags: https://github.com/efroemling/ballistica/pkgs/container/ballistica%2Fbombsquad_gui
+      # Use a debug_v<version>_x86_64 tag, and keep the digest: a tag can be moved
+      # to another image. To get it:
+      #   docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'
+      UI_CRAWL_IMAGE: ghcr.io/efroemling/ballistica/bombsquad_gui:debug_v1.8.10_x86_64@sha256:714c0bda5218096a72e3d47e9fb42d55f746526c2d771fb39caf956283f2470c
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,14 +49,13 @@ jobs:
       - name: Set the work folder
         run: echo "WORK=$RUNNER_TEMP/ui-crawl" >> "$GITHUB_ENV"
 
-      # The key is the start of the image's digest, see IMAGE in run.py. Change
-      # both together: a new build needs other assets.
+      # A new image needs other assets, so the image is the key.
       - name: Restore the game's assets
         id: assets
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/ui-crawl/assets-cache
-          key: ui-crawl-assets-v1.8.10-714c0bda
+          key: ui-crawl-assets-${{ env.UI_CRAWL_IMAGE }}
 
       - name: Get the game
         run: python test/ui_crawl/run.py pull --work "$WORK"
@@ -57,13 +64,14 @@ jobs:
         if: steps.assets.outputs.cache-hit != 'true'
         run: python test/ui_crawl/run.py fill --work "$WORK"
 
-      # Must stay before the crawl, see SECURITY above.
+      # Must stay before the crawl, so that a plugin cannot modify
+      # the assets that other runs use.
       - name: Save the game's assets
         if: steps.assets.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/ui-crawl/assets-cache
-          key: ui-crawl-assets-v1.8.10-714c0bda
+          key: ui-crawl-assets-${{ env.UI_CRAWL_IMAGE }}
 
       - name: Crawl
         run: python test/ui_crawl/run.py crawl --work "$WORK"
