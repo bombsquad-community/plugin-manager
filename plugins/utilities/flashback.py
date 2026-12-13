@@ -3,9 +3,21 @@
 # Bug? Feedback? Discord >> @BrotherBoard
 
 """
-Flashback v1.0.0 - Clip That!
+Flashback v1.1.0 - Clip That!
 
-Adds a button to pause menu to play or export a trimmed clip from your last replay.
+Adds a Flashback button to the pause menu for viewing, trimming and exporting
+clips from your replays.
+
+Features:
+- Supposedly friendly interface, making use of bauiv1x.
+- Works on any saved replay, with __lastReplay.brp as default for live clips.
+- Supports 1.8 modern replays, and 1.7 legacy ones aswell.
+- Has a live preview before exporting
+- Clip any part range timestamp, to be exported as a new brp.
+- Preview has tap and swipe camera controls, and chat captions.
+- Exported clips can have chat built-in optionally.
+- Optional spaz key input and analog info, exported as well.
+- Uses latest fastest pybrp release, with caching and threads.
 """
 
 from efro.dataclassio import dataclass_from_json, dataclass_to_json
@@ -35,12 +47,13 @@ from _babase import get_asset_package_bucket_paths
 import bauiv1 as bui
 from threading import Event, Lock, Thread
 from time import monotonic, strftime
-from struct import pack as spack, unpack_from
+from struct import error as struct_error, pack as spack, unpack_from
 from random import random
-from os.path import basename, exists, getsize, join
-from os import remove
+from os.path import basename, exists, getmtime, getsize, join
+from os import listdir, remove
 from hashlib import blake2b
-from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
+from json import loads as jloads
+from math import asin, atan2, cos, degrees, floor, radians, sin, sqrt, tan
 from logging import exception
 from collections import Counter
 from collections.abc import Callable
@@ -53,7 +66,7 @@ except ImportError:
 plugman = dict(
     plugin_name="flashback",
     description=(
-        "Adds a button to pause menu to play or export a trimmed clip from your last replay."
+        "Adds a pause menu button to view, trim and export clips from your games."
     ),
     external_url="https://BroBordd.github.io/byBordd",
     authors=[
@@ -64,7 +77,7 @@ plugman = dict(
             "github": "BroBordd",
         },
     ],
-    version='1.0.0',
+    version='1.1.0',
     min_engine_build=23068,
 )
 
@@ -279,7 +292,7 @@ def header(d):
         raise ValueError('not a brp file')
     v = unpack_from('<H', d, 4)[0]
     if v < 44:
-        raise ValueError(f'replay protocol {v} is too old (need 44+)')
+        raise ValueError(f'replay protocol {v} is not supported (24-37 or 44+)')
     p = 6
     pk = []
     (c,) = unpack_from('<I', d, p)
@@ -325,6 +338,233 @@ def cmds(raw):
             return
         yield bytes(raw[o: o + sz])
         o += sz
+
+
+LEG_MIN, LEG_MAX = 24, 37
+LOUT = 56
+
+LLAY = {
+    0: 'i', 1: 'i', 2: 'ii', 3: 'i', 4: 'iii', 5: 'i', 6: 'i', 7: 'i',
+    8: 'ii', 9: 'i', 10: 'iiB', 11: 'iis', 12: 'i', 13: 'iis', 14: 'i',
+    15: 'iis', 16: 'i', 17: 'iis', 18: 'i', 19: 'iiii', 20: 'iiB',
+    21: 'iif', 22: 'iii', 23: 'iii', 24: 'iiiF', 25: 'iiiI', 26: 'iis',
+    27: 'iii', 28: 'ii', 29: 'iiiI', 32: 'iiiI', 33: 'iii', 34: 'ii',
+    35: 'iiiI', 36: 'iii', 37: 'ii', 38: 'iiiI', 39: 'iii', 40: 'ii',
+    41: 'iiiI', 42: 'iii', 43: 'ii', 44: 'iiiI', 45: 'iffff', 46: 'if',
+    47: 'iiii' + 'f' * 8, 48: '', 50: 'sfff', 51: 'iis' + 'f' * 9,
+    54: 'f',
+}
+
+
+def lcmd(c):
+    op = c[0]
+    lay = LLAY.get(op)
+    if lay is None:
+        raise ValueError(f'unsupported legacy command {op}')
+    o = bytearray([op])
+    p = 1
+    n = len(c)
+    last = 0
+
+    def need(k):
+        if k < 0 or p + k > n:
+            raise ValueError('truncated legacy command')
+
+    for t in lay:
+        if t == 'i':
+            need(4)
+            last = unpack_from('<i', c, p)[0]
+            p += 4
+            o += zz(last)
+        elif t == 'f':
+            need(4)
+            o += c[p:p + 4]
+            p += 4
+        elif t == 's':
+            need(4)
+            k = unpack_from('<i', c, p)[0]
+            p += 4
+            need(k)
+            o += zz(k) + c[p:p + k]
+            p += k
+        elif t == 'B':
+            need(last)
+            o += c[p:p + last]
+            p += last
+        elif t == 'F':
+            need(4 * last)
+            o += c[p:p + 4 * last]
+            p += 4 * last
+        elif t == 'I':
+            need(4 * last)
+            for q in range(last):
+                o += zz(unpack_from('<i', c, p + 4 * q)[0])
+            p += 4 * last
+    if p != n:
+        raise ValueError(f'legacy command {op}: {n - p} trailing bytes')
+    if op == 51:
+        o += spack('<fff', 1.0, 1.0, 1.0)
+    return bytes(o)
+
+
+def lquat(q):
+    big = 0
+    for i in range(1, 4):
+        if abs(q[i]) > abs(q[big]):
+            big = i
+    sign = -1.0 if q[big] < 0 else 1.0
+    packed = big
+    sh = 2
+    for i in range(4):
+        if i == big:
+            continue
+        v = max(-0.70710678, min(0.70710678, q[i] * sign))
+        bits = int(floor((v / 0.70710678 * 0.5 + 0.5) * 1023.0 + 0.5))
+        packed |= (bits & 0x3FF) << sh
+        sh += 10
+    return packed
+
+
+def lbody(b, p):
+    fl = b[p]
+    p += 1
+    pos = unpack_from('<3f', b, p)
+    p += 12
+    q = [unpack_from('>e', b, p + 2 * i)[0] for i in range(4)]
+    p += 8
+    o = bytearray([fl & 0x7F])
+    for v in pos:
+        mm = max(-0x800000, min(0x7FFFFF, int(floor(v * 1000.0 + 0.5))))
+        o += spack('<I', mm & 0xFFFFFF)[:3]
+    o += spack('<I', lquat(q))
+    for i in range(3):
+        if fl & (1 << i):
+            o += bytes((b[p + 1], b[p]))
+            p += 2
+        if fl & (1 << (3 + i)):
+            o += bytes((b[p + 1], b[p]))
+            p += 2
+    return bytes(o), p
+
+
+def lcorr(m):
+    if len(m) < 4:
+        raise ValueError('short legacy correction')
+    o = bytearray([2, m[1]])
+    p = 2
+    nc = unpack_from('<H', m, p)[0]
+    p += 2
+    o += varint(nc)
+    for _ in range(nc):
+        nid = unpack_from('<I', m, p)[0]
+        p += 4
+        nb = m[p]
+        p += 1
+        o += varint(nid) + bytes([nb])
+        for _ in range(nb):
+            bid = m[p]
+            ln = unpack_from('<H', m, p + 1)[0]
+            p += 3
+            body, e = lbody(m, p)
+            if e - p != ln:
+                raise ValueError('legacy body length mismatch')
+            p = e
+            o += bytes([bid]) + body
+        cl = unpack_from('<H', m, p)[0]
+        p += 2
+        if p + cl > len(m):
+            raise ValueError('truncated legacy correction')
+        o += varint(cl) + m[p:p + cl]
+        p += cl
+    if p != len(m):
+        raise ValueError('legacy correction trailing bytes')
+    return bytes(o)
+
+
+def lmsg(m):
+    if not m:
+        return m
+    if m[0] == 1:
+        o = bytearray([1])
+        p = 1
+        while p < len(m):
+            if p + 2 > len(m):
+                raise ValueError('bad legacy message')
+            n = unpack_from('<H', m, p)[0]
+            p += 2
+            if p + n > len(m):
+                raise ValueError('bad legacy message')
+            c = lcmd(m[p:p + n])
+            o += varint(len(c)) + c
+            p += n
+        return bytes(o)
+    if m[0] == 2:
+        return lcorr(m)
+    return bytes(m)
+
+
+def lconv(d):
+    out = bytearray(spack('<IHI', 83749, LOUT, 0))
+    it = records(d, 6)
+    n = 0
+    for r in it:
+        try:
+            out += frame(lmsg(decode(r)))
+        except (ValueError, IndexError, struct_error) as e:
+            if next(it, None) is not None:
+                raise ValueError(f'legacy replay record {n}: {e}') from e
+            break
+        n += 1
+    return bytes(out)
+
+
+def ld(path, size=None, cap=None):
+    with open(path, 'rb') as f:
+        d = f.read(cap) if cap else f.read()
+    if (len(d) >= 6 and unpack_from('<I', d, 0)[0] == 83749
+            and LEG_MIN <= unpack_from('<H', d, 4)[0] <= LEG_MAX):
+        d = lconv(d)
+    return d[:size] if size else d
+
+
+def legjson(v):
+    if v[:1] != '{':
+        return False
+    try:
+        return isinstance(jloads(v), dict)
+    except Exception:
+        return False
+
+
+def verlabel(v):
+    if LEG_MIN <= v <= LEG_MAX:
+        if v >= 37:
+            b = 'build 22837+ (1.7.62+)'
+        elif v == 36:
+            b = 'build 22772+ (1.7.61+)'
+        elif v == 35:
+            b = 'build 21599+ (1.7.28+)'
+        else:
+            b = 'build not pinned'
+        return f'1.7 legacy | protocol {v} | {b}'
+    if v == 56:
+        return f'1.8 | protocol {v} | build 23058+ (1.8.0+)'
+    if v == 57:
+        return f'1.8 | protocol {v} | build 23079+ (1.8.5+)'
+    if v > 57:
+        return f'1.8+ | protocol {v} | newer than this table'
+    return f'protocol {v} | unsupported'
+
+
+def vinfo(path):
+    try:
+        with open(path, 'rb') as f:
+            h = f.read(6)
+        if len(h) == 6 and unpack_from('<I', h, 0)[0] == 83749:
+            return verlabel(unpack_from('<H', h, 4)[0])
+    except Exception:
+        pass
+    return ''
 
 
 class Cur:
@@ -948,7 +1188,7 @@ class Tagger:
                 k += 1
             b = 999 - 5 * k
             s.t[sc] = b
-            names = ('buttonJump', 'buttonBomb', 'buttonPickUp', 'buttonPunch', 'nub')
+            names = ('buttonJump', 'buttonBomb', 'buttonPickUp', 'buttonPunch', 'circle')
             for j, nm in enumerate(names):
                 o.append(tcmd(11, sc, b - j, len(nm)) + nm.encode())
         return s.t[sc]
@@ -956,7 +1196,7 @@ class Tagger:
     def build(s, sc, sp):
         if sp in s.x:
             return []
-        d = s.alloc(25)
+        d = s.alloc(19)
         if not d:
             return []
         o = []
@@ -966,7 +1206,6 @@ class Tagger:
         i = d[9:13]
         j = d[13:17]
         nb, nu = d[17:19]
-        cb, sa, sb, e, dl, cl = d[19:25]
         k = []
 
         def math(q, op, v1=None, v2=None):
@@ -987,7 +1226,7 @@ class Tagger:
                     tflt(
                         q,
                         0,
-                        (0.24, 0.24) if t < 4 else (0.44 if q == nb else 0.24,) * 2,
+                        (0.24, 0.24) if t < 4 else (0.44 if q == nb else 0.22,) * 2,
                     ),
                     tflt(q, 3, col),
                     tnum(q, 2, op),
@@ -1003,22 +1242,12 @@ class Tagger:
 
         math(r, 'add', (0.0, 1.5, 0.0))
         math(a, 'add', (-0.4, 0.0, 0.0))
-        math(m, 'multiply', None, (0.1, 0.1, 0.0))
+        math(m, 'multiply', None, (0.132, 0.132, 0.0))
         math(n, 'add')
         combine(c)
-        combine(cb)
-        math(sa, 'multiply')
-        math(sb, 'multiply')
-        math(e, 'add')
-        math(dl, 'multiply', None, (-0.1, -0.1, -0.2))
-        math(cl, 'add', None, (0.3, 0.23, 0.5))
         k += [(sp, 47, r, 2), (r, 0, a, 2)]
         k += [(sp, 76, c, 0), (sp, 77, c, 1), (sp, 76, c, 2)]
-        k += [(sp, 77, cb, 0), (sp, 76, cb, 1), (sp, 77, cb, 2)]
         k += [(c, 4, m, 1), (m, 0, n, 1), (a, 0, n, 2)]
-        k += [(c, 4, sa, 1), (c, 4, sa, 2), (cb, 4, sb, 1), (cb, 4, sb, 2)]
-        k += [(sa, 0, e, 1), (sb, 0, e, 2)]
-        k += [(e, 0, dl, 1), (dl, 0, cl, 1), (cl, 0, nb, 3), (cl, 0, nu, 3)]
         keys = (
             (69, 0, (0.2, 0.6, 0.2), (0.4, 1.0, 0.4), (0.35, -0.2, 0.0)),
             (71, 1, (0.6, 0.0, 0.0), (1.0, 0.0, 0.0), (0.55, 0.0, 0.0)),
@@ -1032,8 +1261,8 @@ class Tagger:
             image(j[q], t, c1, 0.0)
             k += [(r, 0, p[q], 2), (p[q], 0, i[q], 1), (p[q], 0, j[q], 1)]
             k.append((sp, at, j[q], 2))
-        image(nb, 4, (0.3, 0.23, 0.5), 0.5)
-        image(nu, 4, (0.3, 0.23, 0.5), 0.3)
+        image(nb, 4, (0.5, 0.3, 0.8), 0.35)
+        image(nu, 4, (0.0, 0.0, 0.0), 0.35)
         k += [(a, 0, nb, 1), (n, 0, nu, 1)]
         o += [tcmd(19, *z) for z in k]
         s.x[sp] = (sc, d)
@@ -1236,12 +1465,16 @@ LOCK = Lock()
 
 def rd(path, cap=MAXB, prog=None, act=None, jump=True, ev=None):
     with LOCK:
+        if ev is not None and ev.is_set():
+            return None
+        if RET.get('path') != path:
+            RET.clear()
+            RET['path'] = path
         return rdl(path, cap, prog, act, jump, ev)
 
 
 def rdl(path, cap, prog, act, jump, ev):
-    with open(path, 'rb') as f:
-        d = f.read(cap)
+    d = ld(path, cap=cap)
     tread = monotonic()
     hdr = header(d)
     p = hdr[2]
@@ -1251,6 +1484,7 @@ def rdl(path, cap, prog, act, jump, ev):
         S = RET.get('S')
         if not okst(S, d):
             RET.clear()
+            RET['path'] = path
             S = RET['S'] = newscan(p)
         acts = scan(d, S, prog, ev)
         if acts is None:
@@ -1404,8 +1638,7 @@ def subev(plan, sid, ms):
 
 
 def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True):
-    with open(src, 'rb') as f:
-        d = f.read(size) if size else f.read()
+    d = ld(src, size)
     p = header(d)[2]
     its = []
     tl = []
@@ -1761,13 +1994,18 @@ class Ovl:
         )
         k = VW / SW
         ky = VH / SH
-        wx, wy = VX + x * k, VY + y * ky
         big = bool(a['big'])
+        ps = 1.0
+        if big:
+            ps = max(0.0, _fl(a.get('project_scale'), 1.0))
+            x = SW / 2 + 7.0 + ps * (x - SW / 2)
+            y = SH / 2 + 35.0 + ps * (y - SH / 2 + 70.0)
+        wx, wy = VX + x * k, SY + y * ky
         ns = _fl(a['scale'], 1.0)
-        sc = max(0.01, ns * k * (3.5 if big else 1.0))
+        sc = max(0.01, ns * ps * k * (3.5 if big else 1.0))
         mw = _fl(a['maxwidth'])
         if mw > 0.0:
-            mw *= k * (1.0 if big else ns)
+            mw *= k * (ps if big else ns)
         hal = a['h_align'] if a['h_align'] in ('left', 'center', 'right') else 'left'
         left, right = wx - VX, VX + VW - wx
         av = right if hal == 'left' else left if hal == 'right' else 2 * min(left, right)
@@ -1817,7 +2055,7 @@ class Ovl:
         k = VW / SW
         ky = VH / SH
         kw = dict(
-            position=(VX + ix0 * k, VY + iy0 * ky),
+            position=(VX + ix0 * k, SY + iy0 * ky),
             size=(max(0.5, (ix1 - ix0) * k), max(0.5, (iy1 - iy0) * ky)),
             opacity=0.0 if hid else op,
             color=_tup(a['color'], 3, 1.0),
@@ -2345,6 +2583,8 @@ class Player:
                     except Exception as e:
                         s.err('langstr', e)
                 return SKIP
+            if lj and legjson(val):
+                return LS(val)
             return val
         if shape == 'i':
             if ref == 'int':
@@ -2760,8 +3000,9 @@ class Player:
                 s.unfollow('Stopped following (camera moved).')
         hf = 2 * atan2(tan(radians(s.FOV) / 2) * s.ASP, 1.0)
         vf = radians(s.FOV)
-        yaw = pr['yaw'] + dx * hf
-        pitch = max(-1.4, min(1.4, pr['pitch'] - dy * vf))
+        sg = 1.0 if St.inv else -1.0
+        yaw = pr['yaw'] + sg * dx * hf
+        pitch = max(-1.4, min(1.4, pr['pitch'] - sg * dy * vf))
         d = pr['dist']
         s.gt = [
             s.gp[0] + d * sin(yaw) * cos(pitch),
@@ -2802,6 +3043,7 @@ class Player:
         if s.follow is not None:
             s.unfollow('Stopped following (jumped).')
 
+
     def padstep(s):
         v = s.padv
         if not v or v[0] * v[0] + v[1] * v[1] < 1e-4:
@@ -2827,6 +3069,7 @@ class Player:
         got = [new[i] - s.gp[i] for i in range(3)]
         s.gp = new
         s.gt = [s.gt[i] + got[i] for i in range(3)]
+
 
     PICK_MIN = 2.5
     PICK_SLOPE = 0.15
@@ -2955,23 +3198,24 @@ class Player:
 
 
 class Widget:
+    canvas = None
 
     def __init__(self):
         self.transitioning_out = False
         self.fx = []
 
     def fimg(self, **kw):
-        w = imagewidget(parent=self.root, **kw)
+        w = imagewidget(parent=self.root if self.canvas is None else self.canvas, **kw)
         self.fx.append([w, 'i', kw.get('opacity', 1.0)])
         return w
 
     def ftxt(self, **kw):
-        w = textwidget(parent=self.root, **kw)
+        w = textwidget(parent=self.root if self.canvas is None else self.canvas, **kw)
         self.fx.append([w, 't', kw.get('color', (1.0, 1.0, 1.0, 1.0))])
         return w
 
     def fbtn(self, **kw):
-        w = buttonwidget(parent=self.root, **kw)
+        w = buttonwidget(parent=self.root if self.canvas is None else self.canvas, **kw)
         self.fx.append([w, 'b', kw.get('textcolor', (1.0, 1.0, 1.0, 1.0)),
                         kw.get('opacity', 1.0)])
         return w
@@ -3023,7 +3267,8 @@ class Dropdown(Widget):
         color: tuple[float, float, float] = (1.0, 1.0, 1.0),
         textcolor: tuple[float, float, float] = (0.1, 0.1, 0.1),
         accent_color: tuple[float, float, float] = (0.0, 0.47, 0.84),
-        on_value_change: 'Callable[[int, str], None] | None' = None
+        on_value_change: 'Callable[[int, str], None] | None' = None,
+        max_h: float = 240.0
     ):
         super().__init__()
         self.parent = parent
@@ -3040,6 +3285,8 @@ class Dropdown(Widget):
         self.anim_t = 0.0
         self.anim_timer = None
         self.flyout = None
+        self.max_h = max_h
+        self.menu_h = 0.0
 
         self.border_col = (0.65, 0.65, 0.65)
         self.border_thick = 1.2
@@ -3078,6 +3325,7 @@ class Dropdown(Widget):
             position=(14, 0),
             size=(size[0] - 50, size[1]),
             text=self.choices[self.selected_index],
+            literal=True,
             v_align='center',
             h_align='left',
             color=self.textcolor,
@@ -3087,7 +3335,7 @@ class Dropdown(Widget):
             parent=self.root,
             position=(size[0] - 32, 0),
             size=(24, size[1]),
-            text=bui.charstr(bui.SpecialChar.DOWN_ARROW),
+            text=bui.SpecialChar.DOWN_ARROW.value,
             color=(0.3, 0.3, 0.3),
             scale=0.75,
             v_align='center',
@@ -3121,32 +3369,47 @@ class Dropdown(Widget):
     def build_flyout(self):
         self.kill_flyout()
 
-        flyout_pos = (
-            self.position[0],
-            self.position[1] - self.total_menu_h
-        )
+        pad = 4.0
+        width = self.size[0]
+        inner = width - 12.0
+        view = min(self.total_menu_h, self.max_h)
+        self.menu_h = view + pad * 2
 
         self.flyout = bui.containerwidget(
             parent=self.parent,
-            size=(self.size[0], self.total_menu_h),
-            position=flyout_pos,
+            size=(width, self.menu_h),
+            position=(self.position[0], self.position[1] - self.menu_h),
             background=False
         )
         self.menu_border = bui.imagewidget(
             parent=self.flyout,
             texture=bui.gettexture('white'),
-            size=(self.size[0], 0),
-            position=(0, self.total_menu_h),
+            size=(width, 0),
+            position=(0, self.menu_h),
             color=self.border_col,
             opacity=0.0
         )
         self.menu_bg = bui.imagewidget(
             parent=self.flyout,
             texture=bui.gettexture('white'),
-            size=(self.size[0] - self.border_thick * 2, 0),
-            position=(self.border_thick, self.total_menu_h),
+            size=(width - self.border_thick * 2, 0),
+            position=(self.border_thick, self.menu_h),
             color=self.color,
             opacity=0.0
+        )
+        scroll = bui.scrollwidget(
+            parent=self.flyout,
+            position=(-6.0, pad - 7.0),
+            size=(width + 4.0, view + 14.0),
+            border_opacity=0.0,
+            highlight=False,
+            color=self.accent_color,
+            simple_culling_v=4.0
+        )
+        menu = bui.containerwidget(
+            parent=scroll,
+            size=(inner, self.total_menu_h),
+            background=False
         )
 
         self.item_bgs = []
@@ -3157,16 +3420,16 @@ class Dropdown(Widget):
         for i, text in enumerate(self.choices):
             item_y = self.total_menu_h - (i + 1) * self.item_h
             tint = bui.imagewidget(
-                parent=self.flyout,
+                parent=menu,
                 texture=bui.gettexture('white'),
-                size=(self.size[0] - self.border_thick * 2, self.item_h),
+                size=(inner - self.border_thick, self.item_h),
                 position=(self.border_thick, item_y),
                 color=(0.88, 0.88, 0.88),
                 opacity=0.0
             )
             self.item_bgs.append(tint)
             bar = bui.imagewidget(
-                parent=self.flyout,
+                parent=menu,
                 texture=bui.gettexture('white'),
                 size=(3.5, self.item_h * 0.55),
                 position=(self.border_thick + 2, item_y + self.item_h * 0.225),
@@ -3175,26 +3438,30 @@ class Dropdown(Widget):
             )
             self.item_bars.append(bar)
             txt = bui.textwidget(
-                parent=self.flyout,
+                parent=menu,
                 position=(16, item_y),
-                size=(self.size[0] - 32, self.item_h),
+                size=(inner - 24, self.item_h),
                 text=text,
+                literal=True,
                 v_align='center',
                 h_align='left',
                 color=(*self.textcolor, 0.0),
-                maxwidth=self.size[0] - 32
+                maxwidth=inner - 24
             )
             self.item_texts.append(txt)
             btn = bui.buttonwidget(
-                parent=self.flyout,
+                parent=menu,
                 texture=bui.gettexture('empty'),
                 enable_sound=False,
                 label='',
-                size=(self.size[0], self.item_h),
+                size=(inner, self.item_h),
                 position=(0, item_y),
                 on_activate_call=bui.CallPartial(self.select, i)
             )
             self.item_btns.append(btn)
+
+        bui.containerwidget(
+            edit=menu, visible_child=self.item_btns[self.selected_index])
 
     def kill_flyout(self):
         if self.flyout and self.flyout.exists():
@@ -3256,8 +3523,8 @@ class Dropdown(Widget):
         if not self.flyout or not self.flyout.exists():
             return
 
-        curr_h = self.total_menu_h * self.anim_t
-        bg_y = self.total_menu_h - curr_h
+        curr_h = self.menu_h * self.anim_t
+        bg_y = self.menu_h - curr_h
 
         bui.imagewidget(
             self.menu_border,
@@ -3272,22 +3539,12 @@ class Dropdown(Widget):
             opacity=self.anim_t
         )
 
-        for i in range(len(self.choices)):
-            item_threshold = (i + 0.2) * self.item_h
-            if curr_h > item_threshold:
-                item_fade = min(1.0, (curr_h - item_threshold) / (self.item_h * 0.8))
-            else:
-                item_fade = 0.0
-
-            alpha = item_fade * self.anim_t
+        alpha = self.anim_t * self.anim_t
+        for i in range(len(self.item_texts)):
+            picked = i == self.selected_index
             bui.textwidget(self.item_texts[i], color=(*self.textcolor, alpha))
-
-            if i == self.selected_index:
-                bui.imagewidget(self.item_bgs[i], opacity=alpha * 0.45)
-                bui.imagewidget(self.item_bars[i], opacity=alpha)
-            else:
-                bui.imagewidget(self.item_bgs[i], opacity=0.0)
-                bui.imagewidget(self.item_bars[i], opacity=0.0)
+            bui.imagewidget(self.item_bgs[i], opacity=alpha * 0.45 if picked else 0.0)
+            bui.imagewidget(self.item_bars[i], opacity=alpha if picked else 0.0)
 
     def delete(self, hard=True):
         self.anim_timer = None
@@ -3301,23 +3558,15 @@ class Dropdown(Widget):
 class ActPicker(Dropdown):
 
     def __init__(self, parent, choices, room, **kw):
-        super().__init__(parent, choices, **kw)
-        self.room = room
-        self.full_h = self.item_h
+        super().__init__(parent, choices, max_h=room, **kw)
         self.life_timer = bui.AppTimer(1 / 30, self.watch, repeat=True)
 
     def set(self, choices, index):
         self.shut_menu()
         self.choices = choices
         self.selected_index = index
-        self.item_h = min(self.full_h, self.room / len(choices))
         self.total_menu_h = self.item_h * len(choices)
         bui.textwidget(edit=self.header_label, text=choices[index])
-
-    def build_flyout(self):
-        super().build_flyout()
-        for w in self.item_texts:
-            bui.textwidget(edit=w, scale=min(1.0, self.item_h / 32.0))
 
     def kill_flyout(self):
         if (self.flyout and self.flyout.exists()
@@ -3347,6 +3596,38 @@ class ActPicker(Dropdown):
             bui.imagewidget(edit=w, opacity=f)
         bui.textwidget(edit=self.header_label, color=(*self.textcolor, f))
         bui.textwidget(edit=self.header_arrow, color=(0.3, 0.3, 0.3, f))
+
+
+LASTREP = '__lastReplay.brp'
+NOREP = 'No replays found'
+
+
+def replist():
+    d = get_replays_dir()
+    found = []
+    try:
+        for n in listdir(d):
+            if n.lower().endswith('.brp'):
+                try:
+                    found.append((n != LASTREP, -getmtime(join(d, n)), n))
+                except OSError:
+                    pass
+    except OSError:
+        exception('replist')
+    return [x[2] for x in sorted(found)]
+
+
+class RepPicker(ActPicker):
+
+    def __init__(self, parent, room, **kw):
+        super().__init__(parent, replist() or [NOREP], room, **kw)
+
+    def toggle(self):
+        if not self.is_open:
+            cur = self.choices[self.selected_index]
+            names = replist() or [NOREP]
+            self.set(names, names.index(cur) if cur in names else 0)
+        super().toggle()
 
 
 class TextBox(Widget):
@@ -3737,8 +4018,7 @@ class Trim(Widget):
         self.head = seg((1, 1, 1))
         self.hl = self.mkhandle()
         self.hr = self.mkhandle()
-        self.tbg = self.fimg(texture=tex, position=(
-            0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
+        self.tbg = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
         self.ttx = self.ftxt(position=(0, 0), size=(0, 0), text='', h_align='center',
                              v_align='center', maxwidth=56, scale=0.7, color=(1, 1, 1))
         self.layout()
@@ -3893,11 +4173,12 @@ class Trim(Widget):
 
 
 BH = 36
-WW, HH = 560, 577
+WW, HH = 560, 577 + BH
 VX, VY, VW, VH = 16, 90, 528, 297 + BH
+SY = VY + BH
 
 PAD_D = 84.0
-PAD_C = (VX + 18 + PAD_D / 2, VY + BH + 14 + PAD_D / 2)
+PAD_C = (VX + 18 + PAD_D / 2, SY + 14 + PAD_D / 2)
 PAD_TRAVEL = 0.3 * PAD_D
 
 
@@ -3969,10 +4250,11 @@ class Vwr(Base):
     pad_base = None
     pad_thumb = None
 
+
     def pad_make(s):
         tex = gettexture('circle')
         s.pad_base = imagewidget(
-            parent=St.root,
+            parent=St.stage,
             texture=tex,
             position=(PAD_C[0] - PAD_D / 2, PAD_C[1] - PAD_D / 2),
             size=(PAD_D, PAD_D),
@@ -3980,7 +4262,7 @@ class Vwr(Base):
             opacity=0.35,
         )
         s.pad_thumb = imagewidget(
-            parent=St.root,
+            parent=St.stage,
             texture=tex,
             position=(PAD_C[0] - PAD_D / 4, PAD_C[1] - PAD_D / 4),
             size=(PAD_D / 2, PAD_D / 2),
@@ -4026,8 +4308,9 @@ class Vwr(Base):
             except Exception:
                 pass
 
+
     def ring_down(s, x, y):
-        c = (VX + min(max(x, 0.0), 1.0) * VW, VY + min(max(y, 0.0), 1.0) * VH)
+        c = (VX + min(max(x, 0.0), 1.0) * VW, SY + min(max(y, 0.0), 1.0) * VH)
         r = s.rg
         if r is None:
             s.rg = {'c': list(c), 'g': c, 'a': 0.0, 'd': 1, 'w': None,
@@ -4041,7 +4324,7 @@ class Vwr(Base):
         r = s.rg
         if r is not None and r['d'] > 0:
             r['g'] = (VX + min(max(x, 0.0), 1.0) * VW,
-                      VY + min(max(y, 0.0), 1.0) * VH)
+                      SY + min(max(y, 0.0), 1.0) * VH)
 
     def ring_up(s):
         if s.rg is not None:
@@ -4089,7 +4372,7 @@ class Vwr(Base):
             imagewidget(edit=w, position=pos, size=(sz, sz), opacity=0.9 * e)
         elif St.root is not None and St.root.exists():
             r['w'] = imagewidget(
-                parent=St.root,
+                parent=St.stage,
                 texture=gettexture('circleOutline'),
                 position=pos,
                 size=(sz, sz),
@@ -4102,14 +4385,10 @@ class Vwr(Base):
 
     def handle_press(s, x, y):
         blur()
-        if St.clip is not None and y * VH <= BH:
-            s.scrub = trimdown(x)
-            s.sx = x
-            return
         if flashing():
             return
-        cx, cy = VX + x * VW, VY + y * VH
-        if St.tops and cx >= CCX - 4 and cy >= TOPY - 4:
+        cx, cy = VX + x * VW, SY + y * VH
+        if St.tops and cx >= LKX - 4 and cy >= TOPY - 4:
             return
         if s.pad_hit(cx, cy):
             s.player.cstart()
@@ -4129,7 +4408,7 @@ class Vwr(Base):
             trimmove(s.scrub, x)
             return
         if s.pad:
-            s.pad_set(VX + x * VW, VY + y * VH)
+            s.pad_set(VX + x * VW, SY + y * VH)
             return
         if flashing():
             return
@@ -4163,6 +4442,7 @@ class St:
     closing = False
     dlg = None
     root = None
+    stage = None
     token = 0
     status = None
     timer = None
@@ -4173,7 +4453,7 @@ class St:
     ta = 0.0
     tb = 0.0
     t0 = (0.0, 0.0)
-    rlab = None
+    vlab = None
     path = None
     note = ''
     evt = None
@@ -4208,6 +4488,9 @@ class St:
     paused = False
     cc = True
     ccb = None
+    inv = True
+    mlb = None
+    mli = []
     tops = []
     subw = []
     subk = None
@@ -4305,7 +4588,10 @@ def shut(*_):
         except Exception:
             pass
         St.sid = None
-    St.root = St.status = St.rlab = St.bar = St.tlab = None
+    St.root = St.stage = St.status = St.vlab = St.bar = St.tlab = None
+    St.clip = None
+    St.cache = {}
+    St.acts = []
     St.strip = []
     St.btn = St.astep = None
     St.stopic = []
@@ -4336,13 +4622,15 @@ BOP = 0.7
 ICO = 0.9
 CCON = (0.0, 0.47, 0.84)
 CCOFF = (0.2, 0.2, 0.2)
-TOPY = VY + VH - 6 - 28
+TOPY = SY + VH - 6 - 28
 XBX = VX + VW - 6 - 28
 CCX = XBX - 4 - 28
+LKW = 28
+LKX = CCX - 4 - LKW
 
 SUBS = 0.75
 SUBX = VX + VW / 2
-SUBY = VY + BH + 8
+SUBY = SY + 8
 SUBW = VW - 2 * (PAD_D + 26)
 SUBPX = 7.0
 SUBPY = 3.0
@@ -4385,7 +4673,7 @@ def ctl():
         old.extend(e[0] for e in St.bar.fx)
     d.fx = [e for e in d.fx if e[0] not in old]
     bg = d.fimg(texture=gettexture('white'), position=(VX, VY),
-                size=(VW, BH), color=(0, 0, 0), opacity=0.55)
+                size=(VW, BH), color=(0.04, 0.04, 0.06), opacity=1.0)
     St.btn = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1), enable_sound=False, size=(
         28, 28), position=(VX + 6, VY + 4), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle, opacity=BOP)
     St.stopic = [
@@ -4394,7 +4682,7 @@ def ctl():
         d.fimg(texture=gettexture('white'), position=(VX + 21, VY + 12),
                size=(4, 12), color=(1, 1, 1), opacity=0.0),
     ]
-    St.bar = Trim(parent=d.root, position=(BX, BY), size=(BW, BT), color=(0.0, 0.47, 0.84))
+    St.bar = Trim(parent=St.stage, position=(BX, BY), size=(BW, BT), color=(0.0, 0.47, 0.84))
     d.kids.append(St.bar)
     St.tlab = d.ftxt(position=(VX + VW - 8, VY + BH / 2), size=(0, 0), text='0:00 / 0:00',
                      h_align='right', v_align='center', maxwidth=84, scale=0.7, color=(1, 1, 1))
@@ -4416,6 +4704,8 @@ def topbar():
     old = St.tops
     St.tops = []
     St.ccb = None
+    St.mlb = None
+    St.mli = []
     for w in old:
         if w.exists():
             w.delete()
@@ -4428,11 +4718,15 @@ def topbar():
     St.ccb = d.fbtn(texture=gettexture('white'), color=CCON if St.cc else CCOFF, textcolor=tc,
                     enable_sound=False, size=(28, 28), position=(CCX, TOPY), label='CC',
                     text_scale=0.7, on_activate_call=ccflip, opacity=BOP)
+    St.mlb = d.fbtn(texture=gettexture('white'), color=CCON if St.inv else CCOFF, textcolor=(1, 1, 1, 1),
+                    enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label='',
+                    on_activate_call=camflip, opacity=BOP)
+    St.mli = lookicon(d, LKX + LKW / 2, TOPY + 14, ICO if St.inv else ICO * 0.65)
     xb = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1),
                 enable_sound=False, size=(28, 28), position=(XBX, TOPY),
                 label=SpecialChar.CLOSE.value, text_scale=0.8, on_activate_call=stopclip,
                 opacity=BOP)
-    St.tops = [St.ccb, xb]
+    St.tops = [St.mlb, *St.mli, St.ccb, xb]
 
 
 def ccload():
@@ -4458,6 +4752,47 @@ def ccflip():
     St.subk = None
     subs()
     notice('Subtitles on.' if St.cc else 'Subtitles off.', 1.5)
+
+
+def camload():
+    try:
+        return bool(app.config.get('Flashback Camera Inverted', True))
+    except Exception:
+        return True
+
+
+def lookicon(d, cx, cy, o):
+    tex = gettexture('white')
+    parts = [
+        d.fimg(texture=gettexture('circleOutline'), position=(cx - 9, cy - 9),
+               size=(18, 18), color=(1, 1, 1), opacity=o),
+        d.fimg(texture=gettexture('circle'), position=(cx - 3, cy - 3),
+               size=(6, 6), color=(1, 1, 1), opacity=o),
+    ]
+    for x, y, w, h in ((cx - 1, cy + 8, 2, 5), (cx - 1, cy - 13, 2, 5),
+                       (cx - 13, cy - 1, 5, 2), (cx + 8, cy - 1, 5, 2)):
+        parts.append(d.fimg(texture=tex, position=(x, y), size=(w, h),
+                            color=(1, 1, 1), opacity=o))
+    return parts
+
+
+def camflip():
+    St.inv = not St.inv
+    try:
+        app.config['Flashback Camera Inverted'] = St.inv
+        app.config.commit()
+    except Exception:
+        pass
+    b = St.mlb
+    if b is not None and b.exists():
+        buttonwidget(edit=b, color=CCON if St.inv else CCOFF)
+    o = ICO if St.inv else ICO * 0.65
+    for w in St.mli:
+        if w.exists():
+            imagewidget(edit=w, opacity=o)
+            if St.dlg is not None:
+                St.dlg.rebase(w, o)
+    notice('Camera control: Inverted' if St.inv else 'Camera control: Direct', 1.5)
 
 
 def stopclip():
@@ -4582,13 +4917,8 @@ def clkt(ms):
 
 
 def rlabel():
-    w = St.rlab
-    if w is None or not w.exists():
-        return
-    if St.clip is None:
-        textwidget(edit=w, text='')
-    else:
-        textwidget(edit=w, text=f'{clkt(St.ta)} - {clkt(St.tb)}   ({(St.tb - St.ta) / 1000:.1f}s)')
+    if St.clip is not None:
+        notice(f'Selected clip: {clkt(St.ta)} - {clkt(St.tb)} ({(St.tb - St.ta) / 1000:.1f}s)')
 
 
 def scrubfrac(x):
@@ -4657,7 +4987,7 @@ def trimup(m, x):
     p = St.player
     if St.playing and p is not None and St.clip is not None:
         St.cam0 = p.camsave()
-        notice('Trimmed.', 1.0)
+        rlabel()
         apptimer(0.05, CallPartial(show, St.clip, St.token))
     else:
         b.setval(0.0)
@@ -4897,8 +5227,7 @@ def xgo(a, b, default, clip, act):
     for w in xd.s1:
         if w.exists():
             w.delete()
-    textwidget(edit=xd.bodyw,
-               text=f'Exporting {clkt(a)} - {clkt(b)} ({(b - a) / 1000:.1f}s) ...\n{name}')
+    textwidget(edit=xd.bodyw, text=f'Exporting {clkt(a)} - {clkt(b)} ({(b - a) / 1000:.1f}s) ...\n{name}')
     xd.mkbtns(None, None, 'Cancel', None, None, None)
     ev = Event()
     St.xev = ev
@@ -4915,8 +5244,7 @@ def xgo(a, b, default, clip, act):
         except Exception:
             exception('subplan')
     keys = bool(getattr(xd, 'keys', True))
-    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token,
-           until, end, plan, clip.scene, keys), daemon=True).start()
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys), daemon=True).start()
 
 
 def xgone():
@@ -5034,9 +5362,9 @@ def tv(dlg):
         for c in range(22):
             g = random()
             St.sq.append(dlg.fimg(texture=gettexture('white'), position=(
-                VX + c * cw, VY + r * ch), size=(cw - 1, ch - 1), color=(g, g, g)))
+                VX + c * cw, SY + r * ch), size=(cw - 1, ch - 1), color=(g, g, g)))
     cx = VX + VW / 2
-    cy = VY + VH / 2
+    cy = SY + VH / 2
     dlg.fimg(texture=gettexture('white'), position=(cx - 220, cy - 56),
              size=(440, 112), color=(0, 0, 0), opacity=0.75)
     dlg.fimg(texture=gettexture('tv'), position=(cx - 200, cy - 36), size=(72, 72))
@@ -5053,7 +5381,7 @@ def opn(*_):
         St.zoom = max(0.4, min(1.6, vw * 0.92 / WW, vh * 0.9 / HH))
         dlg = Dialog(
             title='Flashback',
-            text='Reading __lastReplay.brp ...',
+            text='Reading replay ...',
             alab=None,
             elab='Export BRP',
             ecall=exp,
@@ -5068,23 +5396,26 @@ def opn(*_):
         St.dlg = dlg
         St.root = dlg.root
         St.status = dlg.bodyw
+        St.stage = containerwidget(parent=dlg.root, size=(WW, HH), position=(0, 0), background=False)
+        dlg.canvas = St.stage
         y = HH - 36 - 12 - 44
-        y2 = y - 52
+        ya = y - 52
         ink = (0.15, 0.15, 0.15)
-        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Activity', h_align='left',
+        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Replay', h_align='left',
                  v_align='center', maxwidth=150, scale=0.9, color=ink)
-        St.astep = ActPicker(dlg.root, ['Reading ...'], y - 8,
-                             position=(170, y), size=(WW - 186, 44), on_value_change=pickact)
+        picker = RepPicker(dlg.root, min(320.0, y - 8),
+                           position=(170, y), size=(WW - 186, 44), on_value_change=repfile)
+        dlg.kids.append(picker)
+        dlg.ftxt(position=(16, ya + 22), size=(0, 0), text='Activity', h_align='left',
+                 v_align='center', maxwidth=150, scale=0.9, color=ink)
+        St.astep = ActPicker(dlg.root, ['Reading ...'], ya - 8,
+                             position=(170, ya), size=(WW - 186, 44), on_value_change=pickact)
         dlg.kids.append(St.astep)
-        dlg.ftxt(position=(16, y2 + 22), size=(0, 0), text='Selected clip',
-                 h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
-        St.rlab = dlg.ftxt(position=(170, y2 + 22), size=(0, 0), text='',
-                           h_align='left', v_align='center', maxwidth=WW - 186, scale=0.9, color=ink)
         tv(dlg)
         St.sid = f'{SKEY}|{tyid()}'
         app.ui_v1.viewers.add(St.sid, Strip())
         St.spic = imagewidget(
-            parent=dlg.root,
+            parent=St.stage,
             position=(VX, VY),
             size=(VW, BH),
             depiction_key=SKEY,
@@ -5104,10 +5435,15 @@ def opn(*_):
         St.ccb = None
         St.paused = False
         St.cc = ccload()
+        St.inv = camload()
         St.seekj = 0
         St.over = False
-        St.path = join(get_replays_dir(), '__lastReplay.brp')
+        name = picker.choices[picker.selected_index]
+        St.path = join(get_replays_dir(), LASTREP if name == NOREP else name)
         St.note = ''
+        St.vlab = dlg.ftxt(position=(WW - 46, HH - 18), size=(0, 0), text=vinfo(St.path),
+                           h_align='right', v_align='center', maxwidth=WW - 190, scale=0.6,
+                           color=(0.35, 0.35, 0.35))
         St.evt = None
         St.cam0 = None
         St.clip = None
@@ -5117,13 +5453,56 @@ def opn(*_):
         St.cache = {}
         St.size = 0
         St.prog = [0.0]
-        St.ev = Event()
         ctl()
-        St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
-        Thread(target=work, args=(St.path, St.token, St.prog, St.ev), daemon=True).start()
+        readrep()
     except Exception:
         exception('x')
         screenmessage('Flashback failed (see log)', color=(1, 0.3, 0.3))
+
+
+def readrep():
+    St.prog = [0.0]
+    St.ev = Event()
+    St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
+    Thread(target=work, args=(St.path, St.token, St.prog, St.ev), daemon=True).start()
+
+
+def repfile(_, name):
+    if name == NOREP or St.root is None or not St.root.exists():
+        return
+    path = join(get_replays_dir(), name)
+    if path == St.path:
+        return
+    St.token += 1
+    if St.ev is not None:
+        St.ev.set()
+    x = St.xdlg
+    if x is not None and not x.transitioning_out:
+        x.dismiss()
+    drop()
+    St.path = path
+    St.clip = None
+    St.ta = St.tb = 0.0
+    St.t0 = (0.0, 0.0)
+    St.acts = []
+    St.actidx = 0
+    St.cache = {}
+    St.size = 0
+    St.seekj = 0
+    St.cam0 = None
+    St.evt = None
+    St.note = ''
+    if St.astep is not None:
+        St.astep.set(['Reading ...'], 0)
+    St.bar.setrange(0, 0, 0)
+    St.bar.setbuf(0.0)
+    setbtn(False)
+    topbar()
+    St.snow = AppTimer(1 / 30, snow, repeat=True)
+    if St.vlab is not None and St.vlab.exists():
+        textwidget(edit=St.vlab, text=vinfo(path))
+    say('Reading replay ...')
+    readrep()
 
 
 def work(path, tok, prog, ev):
@@ -5142,12 +5521,14 @@ def fin(tok, res):
     if res[0] == 'cut':
         return
     if res[0] == 'err':
+        St.astep.set(['Unavailable'], 0)
         say(f'Could not read replay: {res[1]}')
         return
     St.bar.setbuf(1.0)
     clip = res[1]
     if not clip.frames or clip.scene is None:
-        say('Nothing to show yet: the last replay has no action in it.')
+        St.astep.set(['Unavailable'], 0)
+        say('Nothing to show: this replay has no action in it.')
         return
     St.acts = clip.acts
     St.size = clip.size
@@ -5173,7 +5554,7 @@ def useclip(clip, what):
     St.bar.setrange(clip.ms, St.ta, St.tb)
     St.bar.setval(0.0)
     textwidget(edit=St.tlab, text=f'0:00 / {clk(clip.ms)}')
-    rlabel()
+    St.evt = None
     say(f'{max(1, int(clip.ms / 1000))}s {what}. Drag the handles to trim, then press play.')
 
 
@@ -5192,7 +5573,7 @@ def pickact(idx, _):
     St.clip = None
     St.ta = St.tb = 0.0
     St.bar.setrange(0, 0, 0)
-    rlabel()
+    St.evt = None
     St.prog = [0.0]
     St.bar.setbuf(0.0)
     St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
@@ -5244,8 +5625,8 @@ def show(clip, tok):
         St.vid = f'{KEY}|{tyid()}'
         app.ui_v1.viewers.add(St.vid, viewer)
         St.pic = imagewidget(
-            parent=St.root,
-            position=(VX, VY),
+            parent=St.stage,
+            position=(VX, SY),
             size=(VW, VH),
             depiction_key=KEY,
             depiction_take_input=True,
@@ -5289,13 +5670,13 @@ def patch():
     entries.rcp = True
     cls._get_custom_menu_entries = entries
 
+
+# brobord collide grass
 # ba_meta require api 9
 # ba_meta export babase.Plugin
-
-
 class byBordd(Plugin):
-    def has_settings_ui(s): return True
-    def show_settings_ui(s, w): return opn()
+    has_settings_ui = lambda s: True
+    show_settings_ui = lambda s, w: opn()
 
     def on_app_running(s):
         patch()
