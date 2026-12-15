@@ -1159,7 +1159,7 @@
       }
     },
     "advanced_party_window": {
-      "description": "Advanced your party window with lots of feature",
+      "description": "Advanced party window with legacy/depiction toggle, 1-click docui kick vote, aliases, quick replies, ping, and native settings.",
       "external_url": "https://www.youtube.com/watch?v=QrES1jQGXF0",
       "authors": [
         {
@@ -1170,6 +1170,7 @@
         }
       ],
       "versions": {
+        "3.0.0": null,
         "2.1.8": {
           "api_version": 9,
           "min_engine_build": 0,
