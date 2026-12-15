@@ -21,7 +21,8 @@ plugman = dict(
     description="Adds UP and DOWN buttons in party window to recall messages in chat.",
     external_url="https://brobordd.github.io/byBordd",
     authors=[
-        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com",
+            "discord": "BrotherBoard", "github": "BroBordd"},
     ],
     version="1.1.5",
 )
