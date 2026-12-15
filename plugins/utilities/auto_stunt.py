@@ -29,7 +29,7 @@ plugman = dict(
     description="auto stunts, learn stunts, mirror your player, bro elimination mini game",
     external_url="https://www.youtube.com/watch?v=DXZeWrTCZlI",
     authors=[
-        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": ""},
+        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": "imayushsaini"},
     ],
     version="1.1.2",
 )
