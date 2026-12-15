@@ -50,14 +50,15 @@ import re
 import json
 import codecs
 import traceback
+import logging
 plugman = dict(
     plugin_name="advanced_party_window",
     description="Advanced your party window with lots of feature",
     external_url="https://www.youtube.com/watch?v=QrES1jQGXF0",
     authors=[
-        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy"},
+        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": "imayushsaini"},
     ],
-    version="2.1.7",
+    version="2.1.8",
 )
 
 #  added advanced ID revealer
@@ -77,6 +78,19 @@ chatlogger = False
 screenmsg = True
 ip_add = "127.0.0.1"
 p_port = 43210
+_exceptions_logged = set()
+
+
+def _print_exception(message: str = 'Error in advanced_party_window',
+                     once: bool = False) -> None:
+    """Log the exception being handled (babase.print_exception is gone)."""
+    if once:
+        if message in _exceptions_logged:
+            return
+        _exceptions_logged.add(message)
+    logging.exception(message)
+
+
 p_name = "local"
 current_ping = 0.0
 enable_typing = False    # this will prevent auto ping to update textwidget when user actually typing chat message
@@ -86,6 +100,13 @@ ssl._create_default_https_context = ssl._create_unverified_context
 def newconnect_to_party(address, port=43210, print_progress=False):
     global ip_add
     global p_port
+    # Since 1.8 the address may be several addresses for one host. Keep
+    # the first one for the ping.
+    if isinstance(address, str):
+        primary = address
+    else:
+        address = tuple(address)
+        primary = address[0] if address else ip_add
     bs.chatmessage(" Joined IP "+ip_add+" PORT "+str(p_port))
     dd = bs.get_connection_to_host_info_2()
     title = getattr(dd, 'name', '')
@@ -93,14 +114,13 @@ def newconnect_to_party(address, port=43210, print_progress=False):
     if (bool(dd)):
         bs.disconnect_from_host()
 
-        ip_add = address
+        ip_add = primary
         p_port = port
         connect(address, port, print_progress)
     else:
-        ip_add = address
+        ip_add = primary
         p_port = port
-        # print(ip_add,p_port)
-        connect(ip_add, port, print_progress)
+        connect(address, port, print_progress)
 
 
 DEBUG_SERVER_COMMUNICATION = False
@@ -114,6 +134,14 @@ class PingThread(threading.Thread):
         super().__init__()
 
     def run(self) -> None:
+        # Ping the current party every few seconds, for as long as the
+        # game runs. (This used to call itself again, which overflowed
+        # the stack after enough rounds.)
+        while True:
+            self._ping()
+            time.sleep(4)
+
+    def _ping(self) -> None:
         # pylint: disable=too-many-branches
         # pylint: disable=too-many-statements
         bui.app.classic.ping_thread_count += 1
@@ -167,29 +195,27 @@ class PingThread(threading.Thread):
                 # to an unreachable network' error.
                 pass
             elif exc.errno == errno.EADDRNOTAVAIL:
-                if self._port == 0:
+                if p_port == 0:
                     # This has happened. Ignore.
                     pass
-                elif babase.do_once():
-                    print(f'Got EADDRNOTAVAIL on gather ping'
-                          f' for addr {self._address}'
-                          f' port {self._port}.')
+                else:
+                    _print_exception(f'Got EADDRNOTAVAIL on gather ping'
+                                     f' for addr {ip_add} port {p_port}.',
+                                     once=True)
             else:
-                babase.print_exception(
+                _print_exception(
                     f'Error on gather ping '
                     f'(errno={exc.errno})', once=True)
         except Exception:
-            babase.print_exception('Error on gather ping', once=True)
+            _print_exception('Error on gather ping', once=True)
         finally:
             try:
                 if sock is not None:
                     sock.close()
             except Exception:
-                babase.print_exception('Error on gather ping cleanup', once=True)
+                _print_exception('Error on gather ping cleanup', once=True)
 
         bui.app.classic.ping_thread_count -= 1
-        time.sleep(4)
-        self.run()
 
 
 RecordFilesDir = os.path.join(_babase.env()["python_directory_user"], "Configs" + os.sep)
@@ -849,7 +875,7 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
             shutil.copyfile(curFilePath, newFilePath)
             bs.broadcastmessage(_getTransText("Game_Record_Saved") % newFileName, color=(1, 1, 1))
         except:
-            babase.print_exception()
+            _print_exception()
             bs.broadcastmessage(babase.Lstr(resource="replayWriteErrorText").evaluate() +
                                 ""+traceback.format_exc(), color=(1, 0, 0))
 
@@ -900,7 +926,7 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
                 choices.append("customAction")
                 choices_display.append(_getTransText("Custom_Action", isBaLstr=True))
         except:
-            babase.print_exception()
+            _print_exception()
 
         self._menu_popup = PopupMenuWindow(position=widget.get_screen_space_center(),
                                            scale=_get_popup_window_scale(),
@@ -1036,7 +1062,7 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
                     self._caches["Vertify_Quickresponse_Text"] = os.path.getmtime(filePath)
             return (self._caches.get("quickReplys", []))
         except:
-            babase.print_exception()
+            _print_exception()
             bs.broadcastmessage(babase.Lstr(resource="errorText"), (1, 0, 0))
             bui.getsound("error").play()
 
@@ -1045,7 +1071,7 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
             with open(os.path.join(RecordFilesDir, "Quickmessage.txt"), "wb") as writer:
                 writer.write("\\n".join(data).encode("utf-8"))
         except:
-            babase.print_exception()
+            _print_exception()
             bs.broadcastmessage(babase.Lstr(resource="errorText"), (1, 0, 0))
             bui.getsound("error").play()
 
@@ -1072,11 +1098,11 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
                             self._caches["Vertify_MainSettings.json_Text"] = os.path.getmtime(
                                 filePath)
                 except:
-                    babase.print_exception()
+                    _print_exception()
             return (self._caches.get("PartyWindow_Sets") if isinstance(self._caches.get("PartyWindow_Sets"), dict) else {})
 
         except:
-            babase.print_exception()
+            _print_exception()
 
     def _getObjectByID(self, type="playerName", ID=None):
         if ID is None:
@@ -1118,7 +1144,7 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
                     elif type.lower() in ("account", "displaystring"):
                         return ((roster["display_string"]))
                 except:
-                    babase.print_exception()
+                    _print_exception()
 
         return (None if len(output) == 0 else output)
 
@@ -1295,7 +1321,7 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
                                         'display_string']
 
                             except Exception:
-                                babase.print_exception(
+                                _print_exception(
                                     'Error calcing client name str.')
                                 p_str = '???'
                             try:
@@ -1558,7 +1584,7 @@ class ModifiedPartyWindow(bascenev1lib_party.PartyWindow):
                                         newReply, color=(0, 1, 0))
                     bui.getsound("dingSmallHigh").play()
                 except:
-                    babase.print_exception()
+                    _print_exception()
             elif choice == "removeQuickReply":
                 Quickreply = self._get_quick_responds()
                 PopupMenuWindow(position=self._text_field.get_screen_space_center(),
@@ -1784,7 +1810,7 @@ class CustomAccountViewerWindow(viewer.AccountViewerWindow):
                     if trophystr == '':
                         trophystr = '-'
                 except Exception:
-                    babase.print_exception('Error displaying trophies.')
+                    _print_exception('Error displaying trophies.')
                 account_name_spacing = 15
                 tscale = 0.65
                 ts_height = _babase.get_string_height(trophystr,
@@ -1831,7 +1857,7 @@ class CustomAccountViewerWindow(viewer.AccountViewerWindow):
                                     tint2_color=tint2_color)
                                 v -= 95
                     except Exception:
-                        babase.print_exception('Error displaying character.')
+                        _print_exception('Error displaying character.')
                     bui.textwidget(
                         parent=self._subcontainer,
                         size=(0, 0),
@@ -2162,7 +2188,7 @@ class CustomAccountViewerWindow(viewer.AccountViewerWindow):
                                text=trophystr)
 
             except Exception:
-                babase.print_exception('Error displaying account info.')
+                _print_exception('Error displaying account info.')
 
 # ba_meta export babase.Plugin
 
