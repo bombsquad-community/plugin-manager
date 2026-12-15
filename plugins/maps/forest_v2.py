@@ -15,9 +15,9 @@ plugman = dict(
     description="A better looking land with some trees\nNew mini games added so you can play more on this update forest",
     external_url="",
     authors=[
-        {"name": "Startingbat", "email": "", "discord": "startingbat"},
+        {"name": "Startingbat", "email": "", "discord": "startingbat", "github": ""},
     ],
-    version="1.0.0",
+    version="1.0.1",
 )
 
 
@@ -177,6 +177,21 @@ class ForestMap(bs.Map):
         return x_adj * x_adj + z_adj * z_adj > 1.0
 
 
+class ForestV2Map(ForestMap):
+    """This map under its own name, for when the forest plugin is on too."""
+    name = 'Forest V2'
+
+
+def _register_map() -> None:
+    # The forest plugin registers a map named 'Forest' as well, and the
+    # game refuses a second map with a name it already has. Keep the
+    # plain name when we're alone, so playlists made with it still work.
+    if ForestMap.name in bs.app.classic.maps:
+        _map.register_map(ForestV2Map)
+    else:
+        _map.register_map(ForestMap)
+
+
 # ba_meta export babase.Plugin
 class StartingbatYT(bs.Plugin):
-    _map.register_map(ForestMap)
+    _register_map()
