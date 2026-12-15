@@ -132,7 +132,7 @@ TIMED = {
 
 
 SLID = tuple(n for t, n in TIMED if t == 'spaz')
-SKT = {'null', 'sessionglobals', 'localdisplay', 'depictiondisplay', 'player'}
+SKT = {'null', 'sessionglobals', 'localdisplay', 'player'}
 SKIP = object()
 
 
@@ -503,28 +503,61 @@ def lmsg(m):
     return bytes(m)
 
 
-def lconv(d):
-    out = bytearray(spack('<IHI', 83749, LOUT, 0))
-    it = records(d, 6)
-    n = 0
+LEG = {}
+LEGLOCK = Lock()
+LEGSHARE = 0.72
+
+
+def lconv(d, path, prog=None, ev=None):
+    C = LEG.get('c')
+    if (C is None or C['path'] != path or C['pos'] > len(d)
+            or C['fp'] != fprint(d, C['pos'])):
+        LEG.clear()
+        C = LEG['c'] = {'path': path, 'pos': 6, 'n': 0, 'fp': fprint(d, 6),
+                        'out': bytearray(spack('<IHI', 83749, LOUT, 0))}
+    start = C['pos']
+    total = max(1, len(d) - start)
+    mark = [start]
+    it = records(d, start, mark)
+    cut = False
     for r in it:
+        if ev is not None and ev.is_set():
+            cut = True
+            break
+        end = mark[0]
         try:
-            out += frame(lmsg(decode(r)))
+            C['out'] += frame(lmsg(decode(r)))
         except (ValueError, IndexError, struct_error) as e:
             if next(it, None) is not None:
-                raise ValueError(f'legacy replay record {n}: {e}') from e
+                raise ValueError(f'legacy replay record {C["n"]}: {e}') from e
             break
-        n += 1
-    return bytes(out)
+        C['pos'] = end
+        C['n'] += 1
+        if prog is not None:
+            prog[0] = LEGSHARE * (end - start) / total
+    C['fp'] = fprint(d, C['pos'])
+    return None if cut else bytes(C['out'])
 
 
-def ld(path, size=None, cap=None):
+def ld(path, size=None, cap=None, prog=None, ev=None):
     with open(path, 'rb') as f:
         d = f.read(cap) if cap else f.read()
     if (len(d) >= 6 and unpack_from('<I', d, 0)[0] == 83749
             and LEG_MIN <= unpack_from('<H', d, 4)[0] <= LEG_MAX):
-        d = lconv(d)
+        with LEGLOCK:
+            d = lconv(d, path, prog, ev)
+        if d is None:
+            return None
     return d[:size] if size else d
+
+
+class Span:
+    def __init__(s, prog):
+        s.prog = prog
+        s.lo = prog[0]
+
+    def __setitem__(s, i, v):
+        s.prog[i] = s.lo + (1.0 - s.lo) * v
 
 
 def legjson(v):
@@ -1047,13 +1080,16 @@ class Clip:
         s.size = 0
         s.acts = []
         s.act = None
+        s.ss = None
 
 
 class Act:
-    __slots__ = ('sid', 'off', 't0', 'dur', 'cur', 'nth')
+    __slots__ = ('sid', 'off', 't0', 'dur', 'cur', 'nth', 'ss', 'pre')
 
-    def __init__(s, sid, off, t0, dur, cur, nth):
+    def __init__(s, sid, off, t0, dur, cur, nth, ss=None, pre=()):
         s.nth = nth
+        s.ss = ss
+        s.pre = pre
         s.sid = sid
         s.off = off
         s.t0 = t0
@@ -1079,7 +1115,8 @@ def okst(S, d):
 def newscan(p):
     return {'pos': p, 'live': {}, 'count': Counter(), 'lives': [],
             'fg': None, 'lad': None, 't': 0, 'dead': False,
-            'co': array('q'), 'ct': array('q'), 'tr': None}
+            'co': array('q'), 'ct': array('q'), 'tr': None,
+            'ss': None, 'sres': {}}
 
 
 def scan(d, S, prog=None, ev=None):
@@ -1110,24 +1147,33 @@ def scan(d, S, prog=None, ev=None):
             continue
         for c in cmds(raw):
             o = c[0]
-            if o not in (0, 2, 3, 6, 65, 67):
+            if o not in (0, 1, 2, 3, 6, 65, 67) and o not in RADD and o not in RREM:
                 continue
             try:
                 r = Cur(c, 1)
-                if o == 0:
+                if o in RADD:
+                    if r.i() == S['ss']:
+                        S['sres'][(RADD[o], r.i())] = bytes(c)
+                elif o in RREM:
+                    S['sres'].pop((RREM[o], r.i()), None)
+                elif o == 0:
                     t += r.i()
-                elif o == 65:
-                    r.i()
-                    t += r.i()
-                elif o == 67:
-                    pre = r.i()
-                    r.i()
-                    t += pre + r.i()
+                elif o in (1, 65, 67):
+                    pre = r.i() if o == 67 else 0
+                    t += pre
+                    e = live.get(r.i())
+                    if e is not None and not e[6]:
+                        e[2], e[6] = t, True
+                    if o != 1:
+                        t += r.i()
                 else:
                     sid = r.i()
                     if o == 2:
                         count[sid] += 1
-                        lad = [sid, st, t, None, count[sid], False]
+                        if S['ss'] is None:
+                            S['ss'] = sid
+                        lad = [sid, st, t, None, count[sid], False, False,
+                               tuple(S['sres'].values())]
                         live[sid] = lad
                         lives.append(lad)
                     elif o == 3:
@@ -1150,11 +1196,11 @@ def scan(d, S, prog=None, ev=None):
     f = fg if fg is not None else lad
     out = []
     for e in lives:
-        sid, off, t0, t1, nth, was = e
+        sid, off, t0, t1, nth, was, _, pre = e
         dur = (t1 if t1 is not None else t) - t0
         if e is f or (was and dur >= 1000):
-            out.append(Act(sid, off, t0, dur, e is f, nth))
-    out.sort(key=lambda x: x.off)
+            out.append(Act(sid, off, t0, dur, e is f, nth, S['ss'], pre))
+    out.sort(key=lambda x: (x.t0, x.off))
     return out
 
 
@@ -1344,9 +1390,15 @@ def inj(cur, cs):
 
 def newpart(act, p):
     start = act.off if act is not None else p
-    return {'pos': start, 'start': start, 'cur': [], 't': 0, 'lad': None,
+    cur = []
+    if act is not None:
+        inj(cur, act.pre)
+    return {'pos': start, 'start': start, 'cur': cur,
+            'ss': act.ss if act is not None else None, 't': 0, 'lad': None,
             'scene': None, 'frames': [], 'ts': [], 'seen': Counter(), 'bad': 0,
             'skip': act.sid if act is not None else None,
+            'sid': act.sid if act is not None else None,
+            'run': act is None,
             'stop': act.sid if act is not None and not act.cur else None,
             'ended': False, 'tag': Tagger()}
 
@@ -1361,6 +1413,7 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
     cur, t, lad, scene = P['cur'], P['t'], P['lad'], P['scene']
     skip, stop, bad = P['skip'], P['stop'], P['bad']
     seen, frames, ts, tag = P['seen'], P['frames'], P['ts'], P['tag']
+    sid, run = P['sid'], P['run']
     ended = cut = False
     for s in records(d, prev, mark):
         if ev is not None and ev.is_set():
@@ -1406,12 +1459,16 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
                     continue
                 if a is None:
                     continue
+                if op == 2 and P['ss'] is None:
+                    P['ss'] = a[0]
                 if op == 6:
                     scene = a[0]
                 elif op == 2:
                     lad = a[0]
+                if not run and op in (1, 65) and a[0] == sid:
+                    run = True
                 cur.append((op, a))
-                if op in (0, 65):
+                if run and op in (0, 65):
                     frames.append((t, cur))
                     ts.append(t)
                     cur = []
@@ -1420,7 +1477,7 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
             break
         if skip is None:
             inj(cur, af)
-    P.update(pos=prev, cur=cur, t=t, lad=lad, scene=scene, skip=skip,
+    P.update(pos=prev, cur=cur, t=t, lad=lad, scene=scene, skip=skip, run=run,
              bad=bad, ended=ended, fp=fprint(d, prev))
     return not cut
 
@@ -1431,6 +1488,7 @@ def build(P, d, hdr, acts, act, cap):
     clip.size = len(d)
     clip.acts = acts or []
     clip.act = act
+    clip.ss = P['ss']
     clip.frames = list(P['frames'])
     clip.ts = list(P['ts'])
     if P['cur']:
@@ -1474,7 +1532,12 @@ def rd(path, cap=MAXB, prog=None, act=None, jump=True, ev=None):
 
 
 def rdl(path, cap, prog, act, jump, ev):
-    d = ld(path, cap=cap)
+    d = ld(path, cap=cap, prog=prog, ev=ev)
+    if d is None:
+        return None
+    top = prog
+    if prog is not None:
+        prog = Span(prog)
     tread = monotonic()
     hdr = header(d)
     p = hdr[2]
@@ -1491,8 +1554,7 @@ def rdl(path, cap, prog, act, jump, ev):
             return None
         S['tr'] = tread
         act = next((x for x in acts if x.cur), None)
-        if act is not None:
-            base = 0.9
+        base = 0.9
     key = (act.sid, act.off) if act is not None else None
     parts = RET.setdefault('parts', {})
     P = parts.get(key)
@@ -1505,7 +1567,7 @@ def rdl(path, cap, prog, act, jump, ev):
         return None
     clip = build(P, d, hdr, acts, act, cap)
     if act is not None and act.cur and P['start'] != p and not clip.frames:
-        return rdl(path, cap, prog, None, False, ev)
+        return rdl(path, cap, top, None, False, ev)
     S = RET.get('S')
     if S is not None and S.get('tr') is not None:
         clip.tr, clip.tabs = S['tr'], S['t']
@@ -1637,7 +1699,90 @@ def subev(plan, sid, ms):
     return out
 
 
-def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True):
+def solo(its, tl, sid=None, only=None):
+    if only is None:
+        cnt = Counter()
+        now = {}
+        for k, _, op, a, _ in its:
+            if k != 1 or a is None:
+                continue
+            if op == 2:
+                cnt[a[0]] += 1
+                now[a[0]] = cnt[a[0]]
+            elif op == 6 and (sid is None or a[0] == sid):
+                only = (a[0], now.get(a[0]))
+    if only is None:
+        return its, tl
+    cnt = Counter()
+    first = None
+    sc = {}
+    nodes = {}
+    res = {}
+    hide = False
+    out = []
+    times = []
+    for x, t in zip(its, tl):
+        k, rc, op, a, pre = x
+        if k != 1:
+            out.append(x)
+            times.append(t)
+            continue
+        drop = False
+        add = None
+        r = Cur(rc, 1)
+        try:
+            if op == 2:
+                cnt[a[0]] += 1
+                me = (a[0], cnt[a[0]])
+                first = first or me
+                drop = sc[a[0]] = me != first and me != only
+                if me == only:
+                    add = b'\x06' + zz(a[0])
+            elif op == 3:
+                drop = sc.pop(a[0], False)
+            elif op == 6:
+                hide = sc.get(a[0], False)
+                drop = hide or (a[0], cnt[a[0]]) == only
+            elif op == 1:
+                drop = sc.get(a[0], False)
+            elif op == 65:
+                if sc.get(a[0], False):
+                    x = (1, b'\x00' + zz(a[1]), 0, (a[1],), pre)
+            elif op == 4:
+                drop = nodes[a[2]] = sc.get(a[0], False)
+            elif op == 66:
+                drop = nodes[a[0][2]] = sc.get(a[0][0], False)
+            elif op in RADD:
+                drop = res[(RADD[op], a[1])] = sc.get(a[0], False)
+            elif op in RREM:
+                drop = res.pop((RREM[op], a[0]), False)
+            elif op == 10:
+                drop = res.get((8, a[0]), False)
+            elif op == 7:
+                drop = nodes.pop(a[0], False)
+            elif op == 19:
+                drop = nodes.get(a[0], False) or nodes.get(a[2], False)
+            elif op in (5, 20) or op in ATTR:
+                drop = nodes.get(a[0] if a is not None else r.i(), False)
+            elif op in (45, 46):
+                drop = res.get((15, r.i()), False)
+            elif op in (47, 54):
+                drop = hide
+            elif op == 51:
+                tex = (r.i(), r.i())
+                drop = any(res.get((11, i), False) for i in tex)
+        except (IndexError, TypeError, ValueError):
+            pass
+        if not drop:
+            out.append(x)
+            times.append(t)
+        if add:
+            out.append((1, add, 6, (only[0],), pre))
+            times.append(t)
+    return out, times
+
+
+def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True, only=None):
     d = ld(src, size)
     p = header(d)[2]
     its = []
@@ -1683,6 +1828,7 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
             tl.append(t)
         if fin:
             break
+    its, tl = solo(its, tl, sid, only)
     cut = next((i for i, x in enumerate(its) if not x[4]), len(its))
     cur = {}
     scur = {}
@@ -1862,6 +2008,12 @@ IMG0 = {
     'mesh_opaque': None, 'mesh_transparent': None,
     'has_alpha_channel': True, 'flash': False,
 }
+DEP0 = {
+    'depiction': None, 'position': (0.0, 0.0), 'scale': (100.0, 100.0),
+    'opacity': 1.0, 'attach': 'center', 'h_align': 'center',
+    'v_align': 'center', 'suffix': '', 'color_override': None,
+    'use_color_override': False, 'color_multiply': None,
+}
 IMGATT = {
     'center': ('c', 'c'), 'topLeft': ('l', 't'), 'topCenter': ('c', 't'),
     'topRight': ('r', 't'), 'centerRight': ('r', 'c'),
@@ -1909,7 +2061,7 @@ class Ovl:
     def __init__(s, kind, attrs):
         d = s.__dict__
         d['_k'] = kind
-        d['_a'] = dict(TXT0 if kind == 'text' else IMG0)
+        d['_a'] = dict({'text': TXT0, 'image': IMG0}.get(kind, DEP0))
         d['_a'].update(attrs)
         d['_w'] = None
         d['_l'] = []
@@ -1965,7 +2117,12 @@ class Ovl:
         if s._gone:
             return
         text = s._k == 'text'
-        kw, hid = s.textkw() if text else s.imgkw(pl)
+        if text:
+            kw, hid = s.textkw()
+        elif s._k == 'image':
+            kw, hid = s.imgkw(pl)
+        else:
+            kw, hid = s.depkw()
         fn = textwidget if text else imagewidget
         w = s._w
         if w is None or not w.exists():
@@ -2019,6 +2176,40 @@ class Ovl:
             big=big, rotate=_fl(a['rotate']),
             literal=not isinstance(txt, LS),
         )
+        return kw, hid
+
+    def depkw(s):
+        a = s._a
+        w, h = _tup(a['scale'], 2, 100.0)
+        x, y = _tup(a['position'], 2, 0.0)
+        hh, vv = IMGATT.get(a['attach'], ('c', 'c'))
+        x += SW if hh == 'r' else SW / 2 if hh == 'c' else 0.0
+        y += SH if vv == 't' else SH / 2 if vv == 'c' else 0.0
+        w, h = abs(w), abs(h)
+        op = _fl(a['opacity'], 1.0)
+        hid = (
+            not a['depiction']
+            or op <= 0.004
+            or w <= 0.0
+            or h <= 0.0
+            or not (0.0 <= x <= SW and 0.0 <= y <= SH)
+        )
+        k = VW / SW
+        ky = VH / SH
+        kw = dict(
+            position=(VX + (x - w / 2) * k, SY + (y - h / 2) * ky),
+            size=(max(0.5, w * k), max(0.5, h * ky)),
+            opacity=0.0 if hid else op,
+        )
+        if a['depiction']:
+            kw['depiction'] = a['depiction']
+            kw['depiction_h_align'] = a['h_align']
+            kw['depiction_v_align'] = a['v_align']
+            kw['depiction_suffix'] = str(a['suffix'] or '')
+            kw['depiction_use_color_override'] = bool(a['use_color_override'])
+            for key in ('color_override', 'color_multiply'):
+                if a[key] is not None:
+                    kw['depiction_' + key] = _tup(a[key], 3, 1.0)
         return kw, hid
 
     def imgkw(s, pl):
@@ -2082,7 +2273,10 @@ class Player:
         s.v = viewer
         s.clip = clip
         s.S = clip.scene
+        s.SS = clip.ss
+        s.deps = {}
         s.nodes = {}
+        s.tagsc = {}
         s.pend = {}
         s.types = {}
         s.skip = set()
@@ -2149,6 +2343,7 @@ class Player:
             58: s.hidx('snd'), 59: s.hidx('cm'),
             55: s.h55, 61: s.h61, 62: s.h62, 66: s.h66,
             10: s.h10, 20: s.h20, 49: s.h49,
+            69: s.h69, 70: s.h70,
         }
         s.placed = set()
         s.resyncs = 0
@@ -2344,9 +2539,14 @@ class Player:
             with s.v.context:
                 for n in ovs:
                     n.pull()
+        fresh = False
         for n in ovs:
             try:
+                if fresh:
+                    n.drop()
+                new = n._w is None
                 n.paint(s, root)
+                fresh = fresh or (new and n._w is not None)
             except Exception as e:
                 s.err('overlay', e)
 
@@ -2454,7 +2654,7 @@ class Player:
 
     def h4(s, sc, ty, i):
         if (
-            sc != s.S
+            sc not in (s.S, s.SS)
             or not 0 <= ty < len(NT)
             or NT[ty][0] in SKT
         ):
@@ -2467,6 +2667,12 @@ class Player:
         if not s.ffwd:
             s.make(i)
 
+    def tags(s):
+        for i, v in s.tagsc.items():
+            n = s.nodes.get(i)
+            if n is not None and n.exists():
+                s.setat(n, 'image', 'scale', v if St.ov else (0.0, 0.0))
+
     def make(s, i):
         if i in s.nodes:
             return s.nodes[i]
@@ -2474,12 +2680,20 @@ class Player:
         if at is None:
             return None
         name = NT[s.types[i]][0]
-        ui = name in ('image', 'text') and not at.get('in_world', (0, 0, 0))[2]
+        ui = name == 'depictiondisplay' or (
+            name in ('image', 'text')
+            and not at.get('in_world', (0, 0, 0))[2]
+        )
         attrs = {}
         for k, (shape, ref, val) in at.items():
             v = s.conv(shape, ref, val, ui, name == 'text')
             if v is not SKIP:
                 attrs[k] = s.retime(name, k, v)
+        s.tagsc.pop(i, None)
+        if 6000 <= i < 10000 and name == 'image' and 'scale' in attrs:
+            s.tagsc[i] = attrs['scale']
+            if not St.ov:
+                attrs['scale'] = (0.0, 0.0)
         if ui:
             n = Ovl(name, attrs)
             s.nodes[i] = n
@@ -2612,6 +2826,8 @@ class Player:
             return s.mats.get(i)
         if ref == 'spaz':
             return s.spaz.get(i)
+        if ref == 'dep':
+            return s.deps.get(i)
         if ref in s.assets:
             return s.assets[ref].get(i)
         return None
@@ -2640,9 +2856,13 @@ class Player:
 
     def h66(s, h, times, vals):
         sc, ty, cid, gn, ga, ci, co, tn, ta, off, loop, _ = h
-        if sc != s.S:
+        if sc not in (s.S, s.SS):
             s.skip.add(cid)
             return
+        if sc != s.S:
+            gn = next((i for i, v in s.types.items() if NT[v][0] == 'globals'), None)
+            if gn is None:
+                return
         g = s.getn(gn)
         t = s.getn(tn)
         if g is None or t is None:
@@ -2654,7 +2874,7 @@ class Player:
                 'animcurve',
                 attrs={
                     'times': list(times),
-                    'offset': off + s.shift,
+                    'offset': off + s.shift if sc == s.S else int(round(time() * 1000.0)),
                     'values': list(vals),
                     'loop': bool(loop),
                 },
@@ -2794,9 +3014,16 @@ class Player:
     def h62(s, i):
         s.spaz.pop(i, None)
 
+    def h69(s, sc, i, js):
+        if sc in (s.S, s.SS):
+            s.deps[i] = js
+
+    def h70(s, i):
+        s.deps.pop(i, None)
+
     def hnamed(s, kind):
         def f(sc, i, name):
-            if sc != s.S:
+            if sc not in (s.S, s.SS):
                 return
             if kind in s.aspec:
                 s.aspec[kind][i] = ('n', name)
@@ -2823,7 +3050,7 @@ class Player:
 
     def hidx(s, kind):
         def f(sc, i, pkg, idx):
-            if sc != s.S:
+            if sc not in (s.S, s.SS):
                 return
             try:
                 apv = int(s.pkgs[pkg])
@@ -3776,7 +4003,7 @@ class Dialog(Widget):
     BMN = 0.85
     BMX = 1.0
 
-    def __init__(self, parent=None, title='Dialog', text='', alab='OK', acall=None, clab='Cancel', ccall=None, color=(0.94, 0.94, 0.94), size=(420, 240), keep=False, rect=None, tscale=1.0, zoom=1.0, onx=None, elab=None, ecall=None):
+    def __init__(self, parent=None, title='Dialog', text='', alab='OK', acall=None, clab='Cancel', ccall=None, color=(0.94, 0.94, 0.94), size=(420, 240), keep=False, rect=None, tscale=1.0, zoom=1.0, onx=None, elab=None, ecall=None, cstay=False):
         pize = size
         margin = 16
         tbh = 36
@@ -3842,6 +4069,7 @@ class Dialog(Widget):
         self.bgap = bgap
         self.fval = 0.0
         self.cbtn = self.act = self.ebtn = None
+        self.cstay = cstay
         self.mkbtns(alab, acall, clab, ccall, elab, ecall)
         containerwidget(edit=self.root, cancel_button=self.xbtn)
         self.kids = []
@@ -3867,7 +4095,7 @@ class Dialog(Widget):
             self.ctc = (1, 1, 1)
             fx_, fw_ = bfit(cx, bsz[0])
             self.cbtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.45, 0.45, 0.45), textcolor=(
-                *self.ctc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=clab, text_scale=0.8, on_activate_call=CallPartial(self.press, ccall), opacity=fv)
+                *self.ctc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=clab, text_scale=0.8, on_activate_call=CallPartial(self.press, ccall, self.cstay), opacity=fv)
             ax = cx - bgap - bsz[0]
         else:
             ax = rip - bsz[0]
@@ -4488,6 +4716,8 @@ class St:
     paused = False
     cc = True
     ccb = None
+    ov = True
+    ovb = None
     inv = True
     mlb = None
     mli = []
@@ -4626,7 +4856,8 @@ TOPY = SY + VH - 6 - 28
 XBX = VX + VW - 6 - 28
 CCX = XBX - 4 - 28
 LKW = 28
-LKX = CCX - 4 - LKW
+OVX = CCX - 4 - 28
+LKX = OVX - 4 - LKW
 
 SUBS = 0.75
 SUBX = VX + VW / 2
@@ -4704,6 +4935,7 @@ def topbar():
     old = St.tops
     St.tops = []
     St.ccb = None
+    St.ovb = None
     St.mlb = None
     St.mli = []
     for w in old:
@@ -4718,6 +4950,10 @@ def topbar():
     St.ccb = d.fbtn(texture=gettexture('white'), color=CCON if St.cc else CCOFF, textcolor=tc,
                     enable_sound=False, size=(28, 28), position=(CCX, TOPY), label='CC',
                     text_scale=0.7, on_activate_call=ccflip, opacity=BOP)
+    St.ovb = d.fbtn(texture=gettexture('white'), color=CCON if St.ov else CCOFF,
+                    textcolor=(1, 1, 1, 1.0 if St.ov else 0.6), enable_sound=False,
+                    size=(28, 28), position=(OVX, TOPY), label='HUD', text_scale=0.55,
+                    on_activate_call=ovflip, opacity=BOP)
     St.mlb = d.fbtn(texture=gettexture('white'), color=CCON if St.inv else CCOFF, textcolor=(1, 1, 1, 1),
                     enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label='',
                     on_activate_call=camflip, opacity=BOP)
@@ -4726,7 +4962,32 @@ def topbar():
                 enable_sound=False, size=(28, 28), position=(XBX, TOPY),
                 label=SpecialChar.CLOSE.value, text_scale=0.8, on_activate_call=stopclip,
                 opacity=BOP)
-    St.tops = [St.mlb, *St.mli, St.ccb, xb]
+    St.tops = [St.mlb, *St.mli, St.ovb, St.ccb, xb]
+
+
+def ovload():
+    try:
+        return bool(app.config.get('Flashback Overlays', True))
+    except Exception:
+        return True
+
+
+def ovflip():
+    St.ov = not St.ov
+    try:
+        app.config['Flashback Overlays'] = St.ov
+        app.config.commit()
+    except Exception:
+        pass
+    b = St.ovb
+    if b is not None and b.exists():
+        tc = (1, 1, 1, 1.0 if St.ov else 0.6)
+        buttonwidget(edit=b, color=CCON if St.ov else CCOFF, textcolor=tc)
+        if St.dlg is not None:
+            St.dlg.rebase(b, tc)
+    if St.player is not None:
+        St.player.tags()
+    notice('Overlays shown.' if St.ov else 'Overlays hidden.', 1.5)
 
 
 def ccload():
@@ -4762,18 +5023,8 @@ def camload():
 
 
 def lookicon(d, cx, cy, o):
-    tex = gettexture('white')
-    parts = [
-        d.fimg(texture=gettexture('circleOutline'), position=(cx - 9, cy - 9),
-               size=(18, 18), color=(1, 1, 1), opacity=o),
-        d.fimg(texture=gettexture('circle'), position=(cx - 3, cy - 3),
-               size=(6, 6), color=(1, 1, 1), opacity=o),
-    ]
-    for x, y, w, h in ((cx - 1, cy + 8, 2, 5), (cx - 1, cy - 13, 2, 5),
-                       (cx - 13, cy - 1, 5, 2), (cx + 8, cy - 1, 5, 2)):
-        parts.append(d.fimg(texture=tex, position=(x, y), size=(w, h),
-                            color=(1, 1, 1), opacity=o))
-    return parts
+    return [d.fimg(texture=gettexture('circleOutline'), position=(cx - 9, cy - 9),
+                   size=(18, 18), color=(1, 1, 1), opacity=o)]
 
 
 def camflip():
@@ -5237,6 +5488,7 @@ def xgo(a, b, default, clip, act):
     ms = cm + t0
     end = em + t0 if fe < len(clip.ts) else None
     until = (act.sid, act.nth) if act is not None and not act.cur else None
+    only = (act.sid, act.nth) if act is not None else None
     plan = None
     if getattr(xd, 'cap', False) and clip.chat:
         try:
@@ -5244,7 +5496,7 @@ def xgo(a, b, default, clip, act):
         except Exception:
             exception('subplan')
     keys = bool(getattr(xd, 'keys', True))
-    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys), daemon=True).start()
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys, only), daemon=True).start()
 
 
 def xgone():
@@ -5256,9 +5508,9 @@ def xgone():
     St.xev = None
 
 
-def xwork(src, out, ms, size, ev, tok, until=None, end=None, plan=None, sid=None, keys=True):
+def xwork(src, out, ms, size, ev, tok, until=None, end=None, plan=None, sid=None, keys=True, only=None):
     try:
-        xport(src, out, ms, size, ev, until, end, plan, sid, keys)
+        xport(src, out, ms, size, ev, until, end, plan, sid, keys, only)
         if ev.is_set():
             try:
                 remove(out)
@@ -5385,7 +5637,9 @@ def opn(*_):
             alab=None,
             elab='Export BRP',
             ecall=exp,
-            clab='Close',
+            clab='Sync',
+            ccall=sync,
+            cstay=True,
             size=(WW, HH),
             keep=True,
             rect=(16, 52, WW - 32, 34),
@@ -5435,6 +5689,7 @@ def opn(*_):
         St.ccb = None
         St.paused = False
         St.cc = ccload()
+        St.ov = ovload()
         St.inv = camload()
         St.seekj = 0
         St.over = False
@@ -5473,6 +5728,29 @@ def repfile(_, name):
     path = join(get_replays_dir(), name)
     if path == St.path:
         return
+    reload(path)
+
+
+def sync(*_):
+    if St.root is None or not St.root.exists():
+        return
+    try:
+        pk = next((k for k in St.dlg.kids if isinstance(k, RepPicker)), None)
+        name = LASTREP
+        if pk is not None:
+            cur = pk.choices[pk.selected_index]
+            names = replist() or [NOREP]
+            pk.set(names, names.index(cur) if cur in names else 0)
+            name = pk.choices[pk.selected_index]
+            if name == NOREP:
+                name = LASTREP
+        reload(join(get_replays_dir(), name))
+    except Exception:
+        exception('x')
+        screenmessage('Sync failed (see log)', color=(1, 0.3, 0.3))
+
+
+def reload(path):
     St.token += 1
     if St.ev is not None:
         St.ev.set()
