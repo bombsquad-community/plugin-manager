@@ -15,7 +15,7 @@ plugman = dict(
     description="A better looking land with some trees\nNew mini games added so you can play more on this update forest",
     external_url="",
     authors=[
-        {"name": "Startingbat", "email": "", "discord": "startingbat", "github": ""},
+        {"name": "Startingbat", "email": "", "discord": "startingbat", "github": "Startingbat"},
     ],
     version="1.0.1",
 )
