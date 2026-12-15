@@ -97,14 +97,23 @@ PLUGIN_DIRECTORY = babase.app.env.python_directory_user
 
 NETWORK_REQUEST_TIMEOUT = 10  # seconds
 
+# The plugin manager's own entry in the game's config. StartupTasks
+# creates and fills it in on every launch (see setup_config()).
+CONFIG_KEY = "Community Plugin Manager"
+
 # Consecutive failed self-updates (kept in the config) before the player
 # is told to reinstall by hand.
 UPDATE_FAILURES_CONFIG_KEY = "Failed Update Attempts"
 UPDATE_FAILURES_BEFORE_NOTICE = 3
 
 
+def _config():
+    """The plugin manager's entry in the game's config."""
+    return babase.app.config[CONFIG_KEY]
+
+
 def _set_update_failures(count):
-    config = babase.app.config["Community Plugin Manager"]
+    config = _config()
     if config[UPDATE_FAILURES_CONFIG_KEY] != count:
         config[UPDATE_FAILURES_CONFIG_KEY] = count
         babase.app.config.commit()
@@ -442,9 +451,9 @@ class StartupTasks:
     def setup_config(self):
         # is_config_updated = False
         existing_plugin_manager_config = copy.deepcopy(
-            babase.app.config.get("Community Plugin Manager"))
+            babase.app.config.get(CONFIG_KEY))
 
-        plugin_manager_config = babase.app.config.setdefault("Community Plugin Manager", {})
+        plugin_manager_config = babase.app.config.setdefault(CONFIG_KEY, {})
         plugin_manager_config.setdefault("Custom Sources", [])
         installed_plugins = plugin_manager_config.setdefault("Installed Plugins", {})
         plugin_manager_config.setdefault(UPDATE_FAILURES_CONFIG_KEY, 0)
@@ -472,7 +481,7 @@ class StartupTasks:
             babase.app.config.commit()
 
     async def update_plugin_manager(self):
-        if not babase.app.config["Community Plugin Manager"]["Settings"]["Auto Update Plugin Manager"]:
+        if not _config()["Settings"]["Auto Update Plugin Manager"]:
             return
         # A failure to reach the index (offline, say) raises out of here
         # and isn't counted; only failures once an update is known to
@@ -494,7 +503,7 @@ class StartupTasks:
             bui.getsound('shieldUp').play()
 
     async def update_plugins(self):
-        if not babase.app.config["Community Plugin Manager"]["Settings"]["Auto Update Plugins"]:
+        if not _config()["Settings"]["Auto Update Plugins"]:
             return
         await self.plugin_manager.setup_index()
         all_plugins = await self.plugin_manager.categories["All"].get_plugins()
@@ -517,15 +526,15 @@ class StartupTasks:
             return True
 
     async def notify_new_plugins(self):
-        if not babase.app.config["Community Plugin Manager"]["Settings"]["Notify New Plugins"]:
+        if not _config()["Settings"]["Notify New Plugins"]:
             return
         show_max_names = 2
         await self.plugin_manager.setup_index()
         new_num_of_plugins = len(await self.plugin_manager.categories["All"].get_plugins())
         try:
-            existing_num_of_plugins = babase.app.config["Community Plugin Manager"]["Existing Number of Plugins"]
+            existing_num_of_plugins = _config()["Existing Number of Plugins"]
         except KeyError:
-            babase.app.config["Community Plugin Manager"]["Existing Number of Plugins"] = new_num_of_plugins
+            _config()["Existing Number of Plugins"] = new_num_of_plugins
             babase.app.config.commit()
             return
 
@@ -556,7 +565,7 @@ class StartupTasks:
                 bui.screenmessage(notification_text, color=(0, 1, 0))
 
         if existing_num_of_plugins != new_num_of_plugins:
-            babase.app.config["Community Plugin Manager"]["Existing Number of Plugins"] = new_num_of_plugins
+            _config()["Existing Number of Plugins"] = new_num_of_plugins
             babase.app.config.commit()
 
     async def execute(self):
@@ -671,7 +680,7 @@ class Category:
         await self.get_plugins()
 
     def save(self):
-        babase.app.config["Community Plugin Manager"]["Custom Sources"].append(self.meta_url)
+        _config()["Custom Sources"].append(self.meta_url)
         babase.app.config.commit()
 
 
@@ -702,11 +711,11 @@ class PluginLocal:
 
     @property
     def is_installed_via_plugin_manager(self):
-        return self.name in babase.app.config["Community Plugin Manager"]["Installed Plugins"]
+        return self.name in _config()["Installed Plugins"]
 
     def initialize(self):
-        if self.name not in babase.app.config["Community Plugin Manager"]["Installed Plugins"]:
-            babase.app.config["Community Plugin Manager"]["Installed Plugins"][self.name] = {}
+        if self.name not in _config()["Installed Plugins"]:
+            _config()["Installed Plugins"][self.name] = {}
         return self
 
     async def uninstall(self):
@@ -717,7 +726,7 @@ class PluginLocal:
         except FileNotFoundError:
             pass
         try:
-            del babase.app.config["Community Plugin Manager"]["Installed Plugins"][self.name]
+            del _config()["Installed Plugins"][self.name]
         except KeyError:
             pass
         else:
@@ -726,8 +735,7 @@ class PluginLocal:
     @property
     def version(self):
         try:
-            version = (babase.app.config["Community Plugin Manager"]
-                       ["Installed Plugins"][self.name]["version"])
+            version = _config()["Installed Plugins"][self.name]["version"]
         except KeyError:
             version = None
         return version
@@ -851,8 +859,7 @@ class PluginLocal:
         self.save()
 
     def set_version(self, version):
-        app = babase.app
-        app.config["Community Plugin Manager"]["Installed Plugins"][self.name]["version"] = version
+        _config()["Installed Plugins"][self.name]["version"] = version
         return self
 
     async def set_content_from_network_response(self, request, md5sum=None, retries=3):
@@ -926,7 +933,7 @@ class PluginVersion:
         else:
             if not suppress_screenmessage:
                 bui.screenmessage(f"{self.plugin.name} installed", color=(0, 1, 0))
-            check = babase.app.config["Community Plugin Manager"]["Settings"]
+            check = _config()["Settings"]
             if check["Auto Enable Plugins After Installation"]:
                 await local_plugin.enable()
             return True
@@ -1198,7 +1205,7 @@ class PluginManager:
             category = Category(meta_url)
             request = category.fetch_metadata()
             requests.append(request)
-        for source in babase.app.config["Community Plugin Manager"]["Custom Sources"]:
+        for source in _config()["Custom Sources"]:
             source_splits = source.split("@", maxsplit=1)
             if len(source_splits) == 1:
                 # Fallack to `main` if `@branchname` isn't specified in an external source URI.
@@ -1312,7 +1319,7 @@ class PluginManager:
 
     @staticmethod
     def _record_update_failure(to_version):
-        failures = babase.app.config["Community Plugin Manager"][UPDATE_FAILURES_CONFIG_KEY] + 1
+        failures = _config()[UPDATE_FAILURES_CONFIG_KEY] + 1
         _set_update_failures(failures)
         # Once, rather than every launch from here on; a successful update
         # (or catching up some other way) resets the count.
@@ -2528,7 +2535,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             plugin.delete()
 
         color = (1, 1, 1)
-        for custom_source in babase.app.config["Community Plugin Manager"]["Custom Sources"]:
+        for custom_source in _config()["Custom Sources"]:
             bui.textwidget(
                 parent=self._columnwidget,
                 selectable=True,
@@ -2565,11 +2572,11 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             bui.screenmessage(str(e), color=(1, 0, 0))
             bui.getsound('error').play()
             return
-        if source in babase.app.config["Community Plugin Manager"]["Custom Sources"]:
+        if source in _config()["Custom Sources"]:
             bui.screenmessage("Plugin source already exists")
             bui.getsound('error').play()
             return
-        babase.app.config["Community Plugin Manager"]["Custom Sources"].append(source)
+        _config()["Custom Sources"].append(source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source added; Refresh plugin list to see changes",
                           color=(0, 1, 0))
@@ -2579,7 +2586,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
     def delete_selected_source(self):
         if self.selected_source is None:
             return
-        babase.app.config["Community Plugin Manager"]["Custom Sources"].remove(self.selected_source)
+        _config()["Custom Sources"].remove(self.selected_source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source deleted; Refresh plugin list to see changes",
                           color=(0.9, 1, 0))
@@ -3300,7 +3307,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
     def __init__(self, plugin_manager, origin_widget):
         self._plugin_manager = plugin_manager
         self.scale_origin = origin_widget.get_screen_space_center()
-        self.settings = babase.app.config["Community Plugin Manager"]["Settings"].copy()
+        self.settings = _config()["Settings"].copy()
         self._update_button = None
         loop.create_task(self.draw_ui())
 
@@ -3576,7 +3583,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
 
     def toggle_setting(self, setting, set_value):
         self.settings[setting] = set_value
-        check = self.settings == babase.app.config["Community Plugin Manager"]["Settings"]
+        check = self.settings == _config()["Settings"]
         bui.buttonwidget(
             edit=self._save_button,
             scale=0 if check else 1,
@@ -3609,7 +3616,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                        right_widget=self._changelog_button)
 
     def save_settings_button(self):
-        babase.app.config["Community Plugin Manager"]["Settings"] = self.settings.copy()
+        _config()["Settings"] = self.settings.copy()
         babase.app.config.commit()
         self._ok()
         bui.getsound('gunCocking').play()
