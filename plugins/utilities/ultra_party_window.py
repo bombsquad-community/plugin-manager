@@ -1,6 +1,6 @@
 # Porting made easier by baport.(https://github.com/bombsquad-community/baport)
 __author__ = 'Droopy'
-__version__ = '5.0.0'
+__version__ = '5.0.1'
 
 # ba_meta require api 9
 import logging
@@ -2556,6 +2556,9 @@ class Manual_camera_window:
         node.area_of_interest_bounds = tuple(aoi)
 
 
+_original_popup_menu_window_init = PopupMenuWindow.__init__
+
+
 def __popup_menu_window_init__(self,
                                position: Tuple[float, float],
                                choices: Sequence[str],
@@ -2564,122 +2567,30 @@ def __popup_menu_window_init__(self,
                                width: float = 230.0,
                                maxwidth: float = None,
                                scale: float = 1.0,
-                               color: Tuple[float, float, float] = (0.35, 0.55, 0.15),
+                               color: Optional[Tuple[float, float, float]] = None,
                                choices_disabled: Sequence[str] = None,
-                               choices_display: Sequence[babase.Lstr] = None):
-    # FIXME: Clean up a bit.
-    # pylint: disable=too-many-branches
-    # pylint: disable=too-many-locals
-    # pylint: disable=too-many-statements
-    if choices_disabled is None:
-        choices_disabled = []
-    if choices_display is None:
-        choices_display = []
+                               choices_display: Sequence[babase.Lstr] = None,
+                               **kwargs):
+    """The stock PopupMenuWindow.__init__, plus a background color.
 
-    # FIXME: For the moment we base our width on these strings so
-    #  we need to flatten them.
-    choices_display_fin: List[str] = []
-    for choice_display in choices_display:
-        choices_display_fin.append(choice_display.evaluate())
-
-    if maxwidth is None:
-        maxwidth = width * 1.5
-
-    self._transitioning_out = False
-    self._choices = list(choices)
-    self._choices_display = list(choices_display_fin)
-    self._current_choice = current_choice
-    self._color = color
-    self._choices_disabled = list(choices_disabled)
-    self._done_building = False
-    if not choices:
-        raise TypeError('Must pass at least one choice')
-    self._width = width
-    self._scale = scale
-    if len(choices) > 8:
-        self._height = 280
-        self._use_scroll = True
-    else:
-        self._height = 20 + len(choices) * 33
-        self._use_scroll = False
-    self._delegate = None  # don't want this stuff called just yet..
-
-    # extend width to fit our longest string (or our max-width)
-    for index, choice in enumerate(choices):
-        if len(choices_display_fin) == len(choices):
-            choice_display_name = choices_display_fin[index]
-        else:
-            choice_display_name = choice
-        if self._use_scroll:
-            self._width = max(
-                self._width,
-                min(
-                    maxwidth,
-                    _babase.get_string_width(choice_display_name,
-                                             suppress_warning=True)) + 75)
-        else:
-            self._width = max(
-                self._width,
-                min(
-                    maxwidth,
-                    _babase.get_string_width(choice_display_name,
-                                             suppress_warning=True)) + 60)
-
-    # init parent class - this will rescale and reposition things as
-    # needed and create our root widget
-    PopupWindow.__init__(self,
-                         position,
-                         size=(self._width, self._height),
-                         bg_color=self._color,
-                         scale=self._scale)
-
-    if self._use_scroll:
-        self._scrollwidget = bui.scrollwidget(parent=self.root_widget,
-                                              position=(20, 20),
-                                              highlight=False,
-                                              color=(0.35, 0.55, 0.15),
-                                              size=(self._width - 40,
-                                                    self._height - 40))
-        self._columnwidget = bui.columnwidget(parent=self._scrollwidget,
-                                              border=2,
-                                              margin=0)
-    else:
-        self._offset_widget = bui.containerwidget(parent=self.root_widget,
-                                                  position=(30, 15),
-                                                  size=(self._width - 40,
-                                                        self._height),
-                                                  background=False)
-        self._columnwidget = bui.columnwidget(parent=self._offset_widget,
-                                              border=2,
-                                              margin=0)
-    for index, choice in enumerate(choices):
-        if len(choices_display_fin) == len(choices):
-            choice_display_name = choices_display_fin[index]
-        else:
-            choice_display_name = choice
-        inactive = (choice in self._choices_disabled)
-        wdg = bui.textwidget(parent=self._columnwidget,
-                             size=(self._width - 40, 28),
-                             on_select_call=babase.CallPartial(self._select, index),
-                             click_activate=True,
-                             color=(0.5, 0.5, 0.5, 0.5) if inactive else
-                             ((0.5, 1, 0.5,
-                              1) if choice == self._current_choice else
-                              (0.8, 0.8, 0.8, 1.0)),
-                             padding=0,
-                             maxwidth=maxwidth,
-                             text=choice_display_name,
-                             on_activate_call=self._activate,
-                             v_align='center',
-                             selectable=(not inactive))
-        if choice == self._current_choice:
-            bui.containerwidget(edit=self._columnwidget,
-                                selected_child=wdg,
-                                visible_child=wdg)
-
-    # ok from now on our delegate can be called
-    self._delegate = weakref.ref(delegate)
-    self._done_building = True
+    This replaces the method for every popup menu in the game, so it calls
+    the game's own version rather than a copy of it: copies fall behind
+    the game (1.8 added pick_sounds, and a copy without it broke every
+    popup menu with "no attribute '_pick_sounds'").
+    """
+    _original_popup_menu_window_init(self,
+                                     position,
+                                     choices,
+                                     current_choice,
+                                     delegate=delegate,
+                                     width=width,
+                                     maxwidth=maxwidth,
+                                     scale=scale,
+                                     choices_disabled=choices_disabled,
+                                     choices_display=choices_display,
+                                     **kwargs)
+    if color is not None and self.root_widget:
+        bui.containerwidget(edit=self.root_widget, color=color)
 
 
 original_connect_to_party = bs.connect_to_party
@@ -2742,13 +2653,13 @@ class PingThread(Thread):
             global _ping
             _ping = int((time.time() - starttime) * 1000.0)
         except Exception:
-            logging.exception('Error on gather ping', once=True)
+            logging.exception('Error on gather ping')
         finally:
             try:
                 if sock is not None:
                     sock.close()
             except Exception:
-                logging.exception('Error on gather ping cleanup', once=True)
+                logging.exception('Error on gather ping cleanup')
 
 
 def _get_store_char_tex(self) -> str:
