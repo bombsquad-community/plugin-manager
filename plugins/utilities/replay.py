@@ -393,7 +393,8 @@ class Player:
             if w.get_widget_type() == 'text':
                 bui.textwidget(w, color=(1, 1, 1, f))
             elif w.get_widget_type() == 'button':
-                bui.buttonwidget(w, opacity=f * (1 if (w is not self.cam_btn or self.cam_on) else 0.5), textcolor=(*self.COL15, f))
+                bui.buttonwidget(
+                    w, opacity=f * (1 if (w is not self.cam_btn or self.cam_on) else 0.5), textcolor=(*self.COL15, f))
             else:
                 b = self.fade_base.get(id(w), 0.5 if w in self.shades else 1)
                 bui.imagewidget(w, opacity=b * f)
@@ -451,7 +452,7 @@ class Player:
             rect(x0 + sign / 2 - t / 2, 25 - t / 2 - half, t, half)
         if two:
             dx = x0 + sign + t
-            row = lambda r: 25 + 2.5 * t - t * (r + 1)
+            def row(r): return 25 + 2.5 * t - t * (r + 1)
             rect(dx, row(0), 3 * t, t)
             rect(dx, row(1), t, t)
             rect(dx, row(2), 3 * t, t)
@@ -484,8 +485,10 @@ class Player:
         self.progress_width = width - 2 * self.BAR_X
 
         self.shades = [
-            bui.imagewidget(parent=parent, texture=black, position=(0, height - 70), size=(width, 72), opacity=0.5),
-            bui.imagewidget(parent=parent, texture=black, position=(0, -2), size=(width, 127), opacity=0.5)
+            bui.imagewidget(parent=parent, texture=black, position=(
+                0, height - 70), size=(width, 72), opacity=0.5),
+            bui.imagewidget(parent=parent, texture=black, position=(
+                0, -2), size=(width, 127), opacity=0.5)
         ]
         [widgets(w) for w in self.shades]
         widgets(bui.textwidget(
@@ -522,7 +525,8 @@ class Player:
             color=self.COL8
         )
         widgets(self.main_bar)
-        scanned = self.scan_progress[0] / self.scan_progress[1] * self.progress_width if self.scanning else 0
+        scanned = self.scan_progress[0] / self.scan_progress[1] * \
+            self.progress_width if self.scanning else 0
         self.loading_bar = bui.imagewidget(
             parent=parent,
             texture=white,
@@ -602,7 +606,6 @@ class Player:
         )
         widgets(self.speed_text)
 
-
         self.toggle_pause(dry=True)
         self.update_progress_ui()
 
@@ -661,8 +664,8 @@ class Player:
             label='',
             repeat=True
         ))
-        for i in range(cols)
-        for j in range(rows)]
+            for i in range(cols)
+            for j in range(rows)]
 
     def create_cinema_ui(self):
         widgets = self.cinema_ui_widgets.append
@@ -742,7 +745,8 @@ class Player:
         crosshair = 20
         [widgets(bui.imagewidget(
             parent=self.parent,
-            position=(width / 2, height / 2 - crosshair / 2 + crosshair * 0.1) if i else (width / 2 - crosshair / 2, height / 2 + crosshair * 0.1),
+            position=(width / 2, height / 2 - crosshair / 2 + crosshair *
+                      0.1) if i else (width / 2 - crosshair / 2, height / 2 + crosshair * 0.1),
             size=(3, crosshair * 1.15) if i else (crosshair * 1.15, 3),
             color=self.COL1,
             texture=bui.gettexture('white')
@@ -763,7 +767,8 @@ class Player:
                 parent=self.parent,
                 texture=bui.gettexture('white'),
                 color=self.COL1,
-                position=(width / 2 + offset, height / 2 + [offset - crosshair, -offset + crosshair * 0.3][j]),
+                position=(width / 2 + offset, height / 2 +
+                          [offset - crosshair, -offset + crosshair * 0.3][j]),
                 size=(3, crosshair * +1.1)
             ))
 
@@ -772,7 +777,8 @@ class Player:
                 parent=self.parent,
                 texture=bui.gettexture('white'),
                 color=self.COL1,
-                position=(width / 2 + [-offset, offset - crosshair][j], height / 2 - crosshair / 2 - offset + crosshair * 0.8),
+                position=(width / 2 + [-offset, offset - crosshair][j],
+                          height / 2 - crosshair / 2 - offset + crosshair * 0.8),
                 size=(crosshair * 1.1, 3)
             ))
 
@@ -781,7 +787,8 @@ class Player:
                 parent=self.parent,
                 texture=bui.gettexture('white'),
                 color=self.COL1,
-                position=(width / 2 - offset, height / 2 + [offset - crosshair, -offset + crosshair * 0.3][j]),
+                position=(width / 2 - offset, height / 2 +
+                          [offset - crosshair, -offset + crosshair * 0.3][j]),
                 size=(3, crosshair * 1.1)
             ))
 
@@ -877,7 +884,8 @@ class Player:
         if not dry:
             self.paused = not self.paused
         if self.ui_visible:
-            bui.buttonwidget(self.pause_btn, label=bui.SpecialChar.PLAY_BUTTON.value if self.paused else '')
+            bui.buttonwidget(
+                self.pause_btn, label=bui.SpecialChar.PLAY_BUTTON.value if self.paused else '')
             for bar in self.pause_bars:
                 bui.imagewidget(bar, opacity=0 if self.paused else 1)
         if not dry:
@@ -952,7 +960,8 @@ class Player:
     def check_can_seek(self):
         if self.can_seek:
             return True
-        show_warning(f"Can't seek: this replay is from an older version (protocol {self.protocol}) and BombSquad 1.8 can't seek it")
+        show_warning(
+            f"Can't seek: this replay is from an older version (protocol {self.protocol}) and BombSquad 1.8 can't seek it")
         return False
 
     RING_SIZE = 90
@@ -1349,7 +1358,8 @@ class Player:
         self.scrubbing = True
         white = bui.gettexture('black')
         self.scrub_widgets = [
-            bui.imagewidget(parent=self.parent, texture=white, opacity=0.6, size=(84, 24), position=(0, 114)),
+            bui.imagewidget(parent=self.parent, texture=white,
+                            opacity=0.6, size=(84, 24), position=(0, 114)),
             bui.textwidget(parent=self.parent, h_align='center', v_align='center', color=self.COL15,
                            scale=0.8, maxwidth=80, position=(0, 114), size=(84, 24), text=''),
         ]
@@ -1457,75 +1467,103 @@ class Player:
             **kwargs
         )
 
-return_to_menu = lambda: bui.app.classic.return_to_main_menu_session_gracefully(reset_ui=False)
-show_warning = lambda text: (bui.getsound('block').play() or 1) and bui.screenmessage(text, color=(1, 1, 0))
-format_time = lambda seconds: strftime('%H:%M:%S', gmtime(seconds))
-get_overlay_stack = lambda: bui.get_special_widget('overlay_stack')
-round_tuple = lambda tup: type(tup)([round(val, 1) for val in tup])
+
+def return_to_menu(): return bui.app.classic.return_to_main_menu_session_gracefully(reset_ui=False)
+def show_warning(text): return (bui.getsound('block').play()
+                                or 1) and bui.screenmessage(text, color=(1, 1, 0))
+
+
+def format_time(seconds): return strftime('%H:%M:%S', gmtime(seconds))
+def get_overlay_stack(): return bui.get_special_widget('overlay_stack')
+def round_tuple(tup): return type(tup)([round(val, 1) for val in tup])
+
 
 # pybrp
-Z = lambda _:[0]*_
-G_FREQS = lambda: [
-    101342,9667,3497,1072,0,3793,*Z(2),2815,5235,*Z(3),3570,*Z(3),
-    1383,*Z(3),2970,*Z(2),2857,*Z(8),1199,*Z(30),
-    1494,1974,*Z(12),1351,*Z(122),1475,*Z(65)
+def Z(_): return [0]*_
+
+
+def G_FREQS(): return [
+    101342, 9667, 3497, 1072, 0, 3793, *Z(2), 2815, 5235, *Z(3), 3570, *Z(3),
+    1383, *Z(3), 2970, *Z(2), 2857, *Z(8), 1199, *Z(30),
+    1494, 1974, *Z(12), 1351, *Z(122), 1475, *Z(65)
 ]
+
+
 class _Huffman:
     class _N:
         def __init__(self):
-            self.l,self.r,self.p,self.f=-1,-1,0,0
+            self.l, self.r, self.p, self.f = -1, -1, 0, 0
+
     def __init__(self):
-        self.nodes=[self._N()for _ in range(511)]
+        self.nodes = [self._N()for _ in range(511)]
         gf = G_FREQS()
-        for i in range(256):self.nodes[i].f=gf[i]
-        nc=256
-        while nc<511:
-            s1,s2=-1,-1
-            i=0
-            while self.nodes[i].p!=0:i+=1
-            s1=i;i+=1
-            while self.nodes[i].p!=0:i+=1
-            s2=i;i+=1
-            while i<nc:
-                if self.nodes[i].p==0:
-                    if self.nodes[s1].f>self.nodes[s2].f:
-                        if self.nodes[i].f<self.nodes[s1].f:s1=i
-                    elif self.nodes[i].f<self.nodes[s2].f:s2=i
-                i+=1
-            self.nodes[nc].f=self.nodes[s1].f+self.nodes[s2].f
-            self.nodes[s1].p=self.nodes[s2].p=nc-255
-            self.nodes[nc].r,self.nodes[nc].l=s1,s2
-            nc+=1
+        for i in range(256):
+            self.nodes[i].f = gf[i]
+        nc = 256
+        while nc < 511:
+            s1, s2 = -1, -1
+            i = 0
+            while self.nodes[i].p != 0:
+                i += 1
+            s1 = i
+            i += 1
+            while self.nodes[i].p != 0:
+                i += 1
+            s2 = i
+            i += 1
+            while i < nc:
+                if self.nodes[i].p == 0:
+                    if self.nodes[s1].f > self.nodes[s2].f:
+                        if self.nodes[i].f < self.nodes[s1].f:
+                            s1 = i
+                    elif self.nodes[i].f < self.nodes[s2].f:
+                        s2 = i
+                i += 1
+            self.nodes[nc].f = self.nodes[s1].f+self.nodes[s2].f
+            self.nodes[s1].p = self.nodes[s2].p = nc-255
+            self.nodes[nc].r, self.nodes[nc].l = s1, s2
+            nc += 1
     _T = None
+
     def _tables(self):
         T = type(self)._T
-        if T is not None: return T
+        if T is not None:
+            return T
         nodes = self.nodes
+
         def one(w, pos):
-            if pos >= 16: return None
+            if pos >= 16:
+                return None
             if (w >> pos) & 1:
                 n, q = 510, pos + 1
                 while n >= 256:
-                    if q >= 16: return None
+                    if q >= 16:
+                        return None
                     n = nodes[n].l if not (w >> q) & 1 else nodes[n].r
                     q += 1
                 return n, q
-            if pos + 9 > 16: return None
+            if pos + 9 > 16:
+                return None
             return (w >> (pos + 1)) & 255, pos + 9
         M, ML = [b''] * 65536, [0] * 65536
         for w in range(65536):
             pos, syms = 0, bytearray()
             while True:
                 r = one(w, pos)
-                if r is None: break
-                syms.append(r[0]); pos = r[1]
+                if r is None:
+                    break
+                syms.append(r[0])
+                pos = r[1]
             M[w], ML[w] = bytes(syms), pos
         type(self)._T = T = (M, ML)
         return T
+
     def decompress(self, src):
-        if not src: return b''
+        if not src:
+            return b''
         rem, comp = src[0] & 15, src[0] >> 7
-        if not comp: return src
+        if not comp:
+            return src
         bl = (len(src) - 1) * 8 - rem
         p = src[1:] + b'\0\0\0'
         M, ML = self._tables()
@@ -1543,17 +1581,21 @@ class _Huffman:
                 bit += 1
                 n = 510
                 while n >= 256:
-                    if bit >= bl: raise ValueError("Incomplete Huffman code")
+                    if bit >= bl:
+                        raise ValueError("Incomplete Huffman code")
                     n = nodes[n].l if not (p[bit >> 3] >> (bit & 7)) & 1 else nodes[n].r
                     bit += 1
                 out.append(n)
             else:
                 bit += 1
-                if bit + 8 > bl: break
+                if bit + 8 > bl:
+                    break
                 bi, bb = bit >> 3, bit & 7
                 out.append((p[bi] if bb == 0 else (p[bi] >> bb) | (p[bi+1] << (8 - bb))) & 255)
                 bit += 8
         return bytes(out)
+
+
 def _brp_header(f):
     head = f.read(6)
     if len(head) < 6 or unpack('<I', head[:4])[0] != 83749:
@@ -1571,17 +1613,24 @@ def _brp_header(f):
                 raise ValueError('truncated brp header')
             f.seek(unpack('<I', d)[0], 1)
     return version >= 44, f.tell(), version
+
+
 def _brp_varint(b, p):
     v = shift = 0
     while True:
-        x = b[p]; p += 1
+        x = b[p]
+        p += 1
         v |= (x & 0x7f) << shift
         if not x & 0x80:
             return v, p
         shift += 7
+
+
 def _brp_zz(b, p):
     v, p = _brp_varint(b, p)
     return (v >> 1) ^ -(v & 1), p
+
+
 def _brp_commands(raw, compact):
     off = 1
     while off < len(raw):
@@ -1591,7 +1640,8 @@ def _brp_commands(raw, compact):
             else:
                 if off + 2 > len(raw):
                     return
-                size = unpack('<H', raw[off:off+2])[0]; off += 2
+                size = unpack('<H', raw[off:off+2])[0]
+                off += 2
         except IndexError:
             return
         if off + size > len(raw):
@@ -1599,6 +1649,8 @@ def _brp_commands(raw, compact):
         if size:
             yield raw[off:off+size]
         off += size
+
+
 def _brp_step_ms(cmd, compact):
     try:
         c = cmd[0]
@@ -1612,30 +1664,40 @@ def _brp_step_ms(cmd, compact):
     except Exception:
         pass
     return 0
+
+
 def _brp_scan_ms(raw, compact):
     total, off, n = 0, 1, len(raw)
     while off < n:
         if compact:
             b = raw[off]
             if b < 128:
-                size = b; off += 1
+                size = b
+                off += 1
             else:
-                try: size, off = _brp_varint(raw, off)
-                except IndexError: return total
+                try:
+                    size, off = _brp_varint(raw, off)
+                except IndexError:
+                    return total
         else:
-            if off + 2 > n: return total
-            size = raw[off] | raw[off+1] << 8; off += 2
-        if off + size > n: return total
+            if off + 2 > n:
+                return total
+            size = raw[off] | raw[off+1] << 8
+            off += 2
+        if off + size > n:
+            return total
         if size:
             c = raw[off]
             if c == 0 or (compact and (c == 65 or c == 67)):
                 total += _brp_step_ms(raw[off:off+size], compact)
         off += size
     return total
+
+
 def get_replay_duration(_h, brp_path, progress):
     total_ms = 0
     with open(brp_path, 'rb') as f:
-        f.seek(0,2)
+        f.seek(0, 2)
         progress[1] = f.tell()
         f.seek(0)
         compact = _brp_header(f)[0]
@@ -1659,6 +1721,7 @@ def get_replay_duration(_h, brp_path, progress):
             total_ms += _brp_scan_ms(raw_msg, compact)
     progress[0] = progress[1]
     return total_ms
+
 
 class TabId:
     value = 'replay'
@@ -1835,8 +1898,8 @@ def open_watch(*_):
 # ba_meta require api 9
 # ba_meta export babase.Plugin
 class byBordd(Plugin):
-    has_settings_ui = lambda c=0: True
-    show_settings_ui = lambda c=0, w=None: open_watch()
+    def has_settings_ui(c=0): return True
+    def show_settings_ui(c=0, w=None): return open_watch()
 
     def __init__(self):
         from bauiv1lib.ingamemenu import InGameMenuWindow
