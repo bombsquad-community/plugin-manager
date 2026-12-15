@@ -27,8 +27,22 @@ from typing import List, Dict, Any
 
 import babase
 import bauiv1 as bui
-from bauiv1lib.store.browser import StoreBrowserWindow
-from bauiv1._appsubsystem import UIV1AppSubsystem
+# BombSquad 1.8 replaced the classic store browser with a doc-ui store.
+try:
+    from bauiv1lib.store.browser import StoreBrowserWindow
+except ImportError:
+    StoreBrowserWindow = None
+
+plugman = dict(
+    plugin_name="store_event_specials",
+    description="Exposes event-special store items not normally available for purchase",
+    external_url="",
+    authors=[
+        {"name": "Rikko", "email": "rikkolovescats@proton.me",
+            "discord": "rikkolovescats", "github": ""},
+    ],
+    version="3.0.1",
+)
 original_get_store_layout = bui.app.classic.store.get_store_layout
 
 
@@ -61,6 +75,31 @@ def modified_get_store_layout() -> Dict[str, List[Dict[str, Any]]]:
     return layout
 
 
+def _show_docui_store(button) -> None:
+    """Open the 1.8 store the way the game's own buttons do."""
+    import bacommon.docui.routes.classicstore as sroutes
+    from bauiv1lib.docui import DocUIWindow
+    from bauiv1lib.store import StoreUIController
+    from bauiv1lib.account.signin import show_sign_in_prompt
+    from bauiv1lib.connectivity import wait_for_connectivity
+
+    if bui.app.plus.accounts.primary is None:
+        show_sign_in_prompt()
+        return
+    wait_for_connectivity(
+        on_connected=lambda: bui.app.ui_v1.auxiliary_window_activate(
+            win_type=DocUIWindow,
+            win_create_call=bui.CallStrict(
+                StoreUIController().create_window,
+                sroutes.Root(),
+                origin_widget=button,
+                uiopenstateid='classicstore',
+            ),
+            win_extra_type_id=StoreUIController.get_window_extra_type_id(),
+        )
+    )
+
+
 # ba_meta export babase.Plugin
 class Main(babase.Plugin):
     def on_app_running(self) -> None:
@@ -70,8 +109,11 @@ class Main(babase.Plugin):
         return True
 
     def show_settings_ui(self, button):
+        if StoreBrowserWindow is None:
+            _show_docui_store(button)
+            return
         try:
-            main_window = UIV1AppSubsystem().get_main_window()
+            main_window = bui.app.ui_v1.get_main_window()
             if main_window:
                 main_window.main_window_replace(lambda: StoreBrowserWindow(
                     show_tab=StoreBrowserWindow.TabID.MINIGAMES,
