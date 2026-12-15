@@ -329,6 +329,17 @@ def records(d, p, mark=None):
         p = q + l
 
 
+def nrec(d, p):
+    return sum(1 for _ in records(d, p))
+
+
+def step(prog, frac, done, total, stage):
+    prog[1] = done
+    prog[2] = total
+    prog[3] = stage
+    prog[0] = frac
+
+
 def cmds(raw):
     o = 1
     n = len(raw)
@@ -519,6 +530,7 @@ def lconv(d, path, prog=None, ev=None):
     total = max(1, len(d) - start)
     mark = [start]
     it = records(d, start, mark)
+    num = C['n'] + nrec(d, start) if prog is not None else 0
     cut = False
     for r in it:
         if ev is not None and ev.is_set():
@@ -534,7 +546,7 @@ def lconv(d, path, prog=None, ev=None):
         C['pos'] = end
         C['n'] += 1
         if prog is not None:
-            prog[0] = LEGSHARE * (end - start) / total
+            step(prog, LEGSHARE * (end - start) / total, C['n'], num, 'Converting old replay')
     C['fp'] = fprint(d, C['pos'])
     return None if cut else bytes(C['out'])
 
@@ -557,7 +569,7 @@ class Span:
         s.lo = prog[0]
 
     def __setitem__(s, i, v):
-        s.prog[i] = s.lo + (1.0 - s.lo) * v
+        s.prog[i] = s.lo + (1.0 - s.lo) * v if i == 0 else v
 
 
 def legjson(v):
@@ -1127,7 +1139,8 @@ def scan(d, S, prog=None, ev=None):
     fg, lad, t = S['fg'], S['lad'], S['t']
     co, ck = S['co'], S['ct']
     cut = False
-    for s in (() if S['dead'] else records(d, prev, mark)):
+    num = nrec(d, prev) if prog is not None else 0
+    for idx, s in enumerate(() if S['dead'] else records(d, prev, mark), 1):
         if ev is not None and ev.is_set():
             cut = True
             break
@@ -1137,7 +1150,7 @@ def scan(d, S, prog=None, ev=None):
             co.append(st)
             ck.append(t)
         if prog is not None:
-            prog[0] = 0.9 * mark[0] / total
+            step(prog, 0.9 * mark[0] / total, idx, num, 'Scanning replay')
         try:
             raw = decode(s)
         except ValueError:
@@ -1415,13 +1428,14 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
     seen, frames, ts, tag = P['seen'], P['frames'], P['ts'], P['tag']
     sid, run = P['sid'], P['run']
     ended = cut = False
-    for s in records(d, prev, mark):
+    num = nrec(d, prev) if prog is not None else 0
+    for idx, s in enumerate(records(d, prev, mark), 1):
         if ev is not None and ev.is_set():
             cut = True
             break
         prev = mark[0]
         if prog is not None:
-            prog[0] = base + (1.0 - base) * (mark[0] - start) / total
+            step(prog, base + (1.0 - base) * (mark[0] - start) / total, idx, num, 'Loading activity')
         try:
             raw = decode(s)
         except ValueError:
@@ -1782,8 +1796,8 @@ def solo(its, tl, sid=None, only=None):
     return out, times
 
 
-def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True, only=None):
-    d = ld(src, size)
+def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True, only=None, prog=None):
+    d = ld(src, size, prog=prog)
     p = header(d)[2]
     its = []
     tl = []
@@ -1791,9 +1805,13 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
     fin = False
     seen = 0
     tag = Tagger()
-    for r in records(d, p):
+    num = nrec(d, p) if prog is not None else 0
+    lo = prog[0] if prog is not None else 0.0
+    for idx, r in enumerate(records(d, p), 1):
         if cancel is not None and cancel.is_set():
             raise InterruptedError
+        if prog is not None:
+            step(prog, lo + (0.7 - lo) * idx / max(1, num), idx, num, 'Reading records')
         try:
             raw = decode(r)
         except ValueError:
@@ -1897,6 +1915,8 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
     base, upd, conn, steps, corr, head, ctor, made = [], {}, [], [], [], [], {}, set()
     for i in range(cut):
         k, rc, op, a, _ = its[i]
+        if prog is not None:
+            step(prog, 0.7 + 0.15 * (i + 1) / cut, i + 1, cut, 'Preparing commands')
         if k == 2:
             if op[0] == 2:
                 if i in keep:
@@ -1966,6 +1986,9 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
     ready = sid in scur
     gone = False
     for ix, x in enumerate(its[cut:], cut):
+        if prog is not None:
+            done, num = ix - cut + 1, len(its) - cut
+            step(prog, 0.85 + 0.15 * done / num, done, num, 'Writing commands')
         if x[0] == 1:
             while ready and not gone and si < len(sev) and sev[si][0] <= tl[ix]:
                 w.extend(sev[si][1])
@@ -4697,6 +4720,7 @@ class St:
     scant = None
     xdlg = None
     xev = None
+    xtimer = None
     xrun = False
     zoom = 1.0
     spic = None
@@ -5350,6 +5374,9 @@ def scanpoll():
         St.scant = None
         return
     St.bar.setbuf(St.prog[0])
+    _, done, total, stage = St.prog
+    if total:
+        say(f'{stage}: {done} of {total} records')
 
 
 def go():
@@ -5496,7 +5523,27 @@ def xgo(a, b, default, clip, act):
         except Exception:
             exception('subplan')
     keys = bool(getattr(xd, 'keys', True))
-    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys, only), daemon=True).start()
+    prog = [0.0, 0, 0, '']
+    tex = gettexture('white')
+    xd.pw = [
+        xd.fimg(texture=tex, position=(32, 96), size=(336, 12), color=(0.75, 0.75, 0.75)),
+        xd.fimg(texture=tex, position=(32, 96), size=(1, 12), color=(0.2, 0.6, 0.3)),
+        xd.ftxt(position=(200, 76), size=(0, 0), text='Opening replay ...', h_align='center',
+                v_align='center', maxwidth=336, scale=0.6, color=(0.3, 0.3, 0.3)),
+    ]
+    St.xtimer = AppTimer(1 / 20, CallPartial(xpoll, xd, prog), repeat=True)
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys, only, prog), daemon=True).start()
+
+
+def xpoll(xd, prog):
+    if St.xdlg is not xd or not St.xrun or not xd.root.exists():
+        St.xtimer = None
+        return
+    frac, done, total, stage = prog
+    _, fill, label = xd.pw
+    if total and fill.exists() and label.exists():
+        imagewidget(edit=fill, size=(max(1.0, 336 * min(1.0, frac)), 12))
+        textwidget(edit=label, text=f'{stage}: {done} of {total} ({int(100 * min(1.0, frac))}%)')
 
 
 def xgone():
@@ -5504,13 +5551,14 @@ def xgone():
         St.xev.set()
         say('export cancelled')
     St.xrun = False
+    St.xtimer = None
     St.xdlg = None
     St.xev = None
 
 
-def xwork(src, out, ms, size, ev, tok, until=None, end=None, plan=None, sid=None, keys=True, only=None):
+def xwork(src, out, ms, size, ev, tok, until=None, end=None, plan=None, sid=None, keys=True, only=None, prog=None):
     try:
-        xport(src, out, ms, size, ev, until, end, plan, sid, keys, only)
+        xport(src, out, ms, size, ev, until, end, plan, sid, keys, only, prog)
         if ev.is_set():
             try:
                 remove(out)
@@ -5530,6 +5578,10 @@ def xfin(tok, ev, r):
     if tok != St.token or ev.is_set() or xd is None or St.xev is not ev:
         return
     St.xrun = False
+    St.xtimer = None
+    for w in xd.pw:
+        if w.exists():
+            w.delete()
     if r[0] == 'ok':
         name = r[1]
         St.note = f'saved {name} ({r[2]} KB)'
@@ -5707,7 +5759,7 @@ def opn(*_):
         St.actidx = 0
         St.cache = {}
         St.size = 0
-        St.prog = [0.0]
+        St.prog = [0.0, 0, 0, '']
         ctl()
         readrep()
     except Exception:
@@ -5716,7 +5768,7 @@ def opn(*_):
 
 
 def readrep():
-    St.prog = [0.0]
+    St.prog = [0.0, 0, 0, '']
     St.ev = Event()
     St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
     Thread(target=work, args=(St.path, St.token, St.prog, St.ev), daemon=True).start()
@@ -5846,13 +5898,14 @@ def pickact(idx, _):
     St.actidx = idx
     c = St.cache.get(idx)
     if c is not None:
+        St.scant = None
         useclip(c, 'in this activity')
         return
     St.clip = None
     St.ta = St.tb = 0.0
     St.bar.setrange(0, 0, 0)
     St.evt = None
-    St.prog = [0.0]
+    St.prog = [0.0, 0, 0, '']
     St.bar.setbuf(0.0)
     St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
     say('Reading this activity ...')
