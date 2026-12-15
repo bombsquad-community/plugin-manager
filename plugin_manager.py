@@ -16,8 +16,6 @@ import os
 import copy
 import asyncio
 import inspect
-import shutil
-import tempfile
 import hashlib
 import weakref
 import threading
@@ -250,7 +248,19 @@ def _charstr(char):
 
 
 def _uiscale(): return bui.app.ui_v1.uiscale
-def _regexp_friendly_class_name_shortcut(string): return string.replace(".", "\\.")
+
+
+def _ba_meta_export_regexp(export_types):
+    """Match a `# ba_meta export <type>` line and capture the class below it.
+
+    Mirrors the engine's own parsing closely enough for catalog plugins:
+    CRLF line endings, blank lines between the tag and the class, and any
+    class form (`Foo(Base):`, `Foo:`, `Foo[T](Base):`).
+    """
+    types = "|".join(re.escape(t) for t in export_types)
+    return re.compile(
+        rf"ba_meta export (?:{types})[ \t]*\r?\n(?:[ \t]*\r?\n)*class (\w+)".encode()
+    )
 
 
 def _by_scale(a, b, c):
@@ -300,22 +310,8 @@ def _wrap_markdown_bullets(source_lines, max_width, scale):
 
 REGEXP = {
     "plugin_api_version": re.compile(b"(?<=ba_meta require api )(.*)"),
-    "plugin_entry_points": re.compile(
-        bytes(
-            "(ba_meta export (plugin|{})\n+class )(.*)\\(".format(
-                _regexp_friendly_class_name_shortcut("babase.Plugin"),
-            ),
-            "utf-8"
-        ),
-    ),
-    "minigames": re.compile(
-        bytes(
-            "(ba_meta export ({})\n+class )(.*)\\(".format(
-                _regexp_friendly_class_name_shortcut("bascenev1.GameActivity"),
-            ),
-            "utf-8"
-        ),
-    ),
+    "plugin_entry_points": _ba_meta_export_regexp(("plugin", "babase.Plugin")),
+    "minigames": _ba_meta_export_regexp(("bascenev1.GameActivity",)),
 }
 DISCORD_URL = "https://ballistica.net/discord"
 
@@ -833,7 +829,7 @@ class PluginLocal:
 
     async def uninstall(self):
         if await self.has_minigames():
-            self.unload_minigames()
+            await self.unload_minigames()
         try:
             os.remove(self.install_path)
         except FileNotFoundError:
@@ -896,9 +892,8 @@ class PluginLocal:
     async def get_entry_points(self):
         if not self._entry_points:
             content = await self.get_content()
-            groups = REGEXP["plugin_entry_points"].findall(content)
-            # Actual entry points are stored in the last index inside the matching groups.
-            entry_points = tuple(f"{self.name}.{group[-1].decode('utf-8')}" for group in groups)
+            class_names = REGEXP["plugin_entry_points"].findall(content)
+            entry_points = tuple(f"{self.name}.{name.decode('utf-8')}" for name in class_names)
             self._entry_points = entry_points
         return self._entry_points
 
@@ -912,32 +907,28 @@ class PluginLocal:
         entry_points = await self.get_entry_points()
         return len(entry_points) > 0
 
-    def _scan_minigames(self):
-        """The minigame classes this plugin's file exports.
+    async def get_minigames(self):
+        """The minigame classes this plugin exports, as the engine names them.
 
-        Scans a temporary directory holding only a copy of the file, through
-        DirectoryScan's public constructor and run(). Its private per-module
-        method changed signature in 1.8.10 (build 23098), and scanning the
-        whole mods directory would re-read every other plugin as well.
+        Read from the file's `# ba_meta export bascenev1.GameActivity` tags,
+        the same way get_entry_points() finds plugin classes, so it doesn't
+        depend on the engine's private metadata scanner (whose per-module
+        method changed signature in 1.8.10, build 23098).
         """
-        with tempfile.TemporaryDirectory() as directory:
-            shutil.copy(self.install_path, directory)
-            scanner = babase._meta.DirectoryScan([directory])
-            # Builds before 1.8 spin in run() until extra paths are set.
-            scanner.set_extras([])
-            scanner.run()
-        return scanner.results.exports.get("bascenev1.GameActivity", [])
+        content = await self.get_content()
+        return [f"{self.name}.{name.decode('utf-8')}"
+                for name in REGEXP["minigames"].findall(content)]
 
-    def load_minigames(self):
-        games = self._scan_minigames()
+    async def load_minigames(self):
+        games = await self.get_minigames()
         scanned_results = set(babase.app.meta.scanresults.exports["bascenev1.GameActivity"])
         for game in games:
             if game not in scanned_results:
                 bui.screenmessage(f"{game} minigame loaded")
                 babase.app.meta.scanresults.exports["bascenev1.GameActivity"].append(game)
 
-    def unload_minigames(self):
-        games = self._scan_minigames()
+    async def unload_minigames(self):
+        games = await self.get_minigames()
         new_scanned_results_games = []
         for game in babase.app.meta.scanresults.exports["bascenev1.GameActivity"]:
             if game in games:
@@ -967,7 +958,7 @@ class PluginLocal:
                 self.load_plugin(entry_point)
                 bui.screenmessage(f"{entry_point} loaded")
         if await self.has_minigames():
-            self.load_minigames()
+            await self.load_minigames()
         self.save()
 
     def load_plugin(self, entry_point):

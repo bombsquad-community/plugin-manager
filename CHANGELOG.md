@@ -6,6 +6,10 @@
 
 - Fixed enabling, installing or updating a plugin with minigames on
   BombSquad 1.8.10 and newer, which failed with a TypeError
+- Plugin and minigame classes are found the way the game finds them,
+  so plugins with Windows line endings or a class without a base class
+  (such as fast_epic_toggle or quick_chat) can be enabled from the
+  plugin manager
 - Fixed the plugin window failing to open for an installed plugin the
   game hasn't loaded, such as a disabled one
 - Fixed a TypeError after pressing Disable in the plugin window
