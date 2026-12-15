@@ -941,7 +941,13 @@
         }
       ],
       "versions": {
-        "3.0.1": null,
+        "3.0.1": {
+          "api_version": 9,
+          "min_engine_build": 0,
+          "commit_sha": "e1ba9775",
+          "released_on": "15-12-2026",
+          "md5sum": "6ffb71a190fb7d70b468519c8c07a028"
+        },
         "3.0.0": {
           "api_version": 9,
           "commit_sha": "5273a71",
