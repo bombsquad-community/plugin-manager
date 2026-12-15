@@ -49,7 +49,7 @@ try:
     # Private engine names, read here so a rename lands in the except
     # below rather than failing the whole import. The row width is the
     # settings page's four stock buttons plus ours, with a button gap of
-    # breathing room each side (see _settings_width_fraction).
+    # breathing room each side (see EntryPoint._install_settings_patches).
     _StockSettingsController = settingsdocui.AllSettingsController
     _SETTINGS_ROW_WIDTH = (5 * settingsdocui._BW * settingsdocui._BUTTON_SCALE
                            + 6 * settingsdocui._BUTTON_SPACING)
@@ -110,19 +110,6 @@ def _set_update_failures(count):
         babase.app.config.commit()
 
 
-def _record_update_failure(to_version):
-    failures = babase.app.config["Community Plugin Manager"][UPDATE_FAILURES_CONFIG_KEY] + 1
-    _set_update_failures(failures)
-    # Once, rather than every launch from here on; a successful update
-    # (or catching up some other way) resets the count.
-    if failures == UPDATE_FAILURES_BEFORE_NOTICE:
-        bui.screenmessage(
-            f"Plugin Manager couldn't update itself to v{to_version} "
-            f"({failures} tries). Reinstall it from {REPOSITORY_URL}/releases/latest",
-            color=(1, 0.5, 0),
-        )
-
-
 loop = babase.app.asyncio_loop
 pool = babase.app.threadpool
 
@@ -134,25 +121,6 @@ _network_pool = concurrent.futures.ThreadPoolExecutor(
     max_workers=4,
     thread_name_prefix="PluginManagerNetwork",
 )
-
-
-async def _shutdown_network_pool() -> None:
-    """Drain _network_pool's workers so none outlive app shutdown.
-
-    ThreadPoolExecutor.shutdown(wait=True) blocks, so it's run on a
-    throwaway thread and awaited from here rather than blocking the
-    event loop (other shutdown tasks run concurrently with this one).
-    In-flight requests are bounded by NETWORK_REQUEST_TIMEOUT, so this
-    settles quickly.
-    """
-    done = asyncio.Event()
-
-    def _join() -> None:
-        _network_pool.shutdown(wait=True, cancel_futures=True)
-        loop.call_soon_threadsafe(done.set)
-
-    threading.Thread(target=_join, daemon=True).start()
-    await done.wait()
 
 
 open_popups = []
@@ -180,18 +148,6 @@ def _runs_on_this_build(info):
             and info.get("min_engine_build", 0) <= babase.app.env.engine_build_number)
 
 
-def _version_key(version):
-    """A version string as a comparable tuple, or None if it isn't x.y.z.
-
-    CI parses versions the same way (test/auto_apply_version_metadata.py's
-    get_comparable_version_tuple_from_string); this file can't import it.
-    """
-    try:
-        return tuple(int(part) for part in version.split("."))
-    except (AttributeError, ValueError):
-        return None
-
-
 # Sort keys offered by the plugin list's filter popup, mapped to
 # (label in the popup, short label on the main window's filter button).
 SORT_OPTIONS = {
@@ -200,40 +156,6 @@ SORT_OPTIONS = {
     "recently_added": ("Recently Added", "Newest"),
     "recently_updated": ("Recently Updated", "Updated"),
 }
-
-
-def _released_on_date(info):
-    """A catalog version entry's release date, or datetime.min if unreadable.
-
-    Custom sources aren't stamped by our CI, so don't trust their dates.
-    """
-    try:
-        return datetime.strptime(info["released_on"], "%d-%m-%Y")
-    except (KeyError, TypeError, ValueError):
-        return datetime.min
-
-
-def _first_released_date(plugin):
-    dates = [_released_on_date(info) for info in plugin.info["versions"].values()]
-    return min((date for date in dates if date != datetime.min), default=datetime.min)
-
-
-def _last_updated_date(plugin):
-    # The newest release this game can run, so a plugin doesn't look freshly
-    # updated just because it got a release for another API.
-    versions = list(plugin.info["versions"].values())
-    runnable = [info for info in versions if _runs_on_this_build(info)]
-    return max(map(_released_on_date, runnable or versions), default=datetime.min)
-
-
-def _sort_plugins(plugins, sort):
-    plugins = sorted(plugins, key=lambda plugin: plugin.name, reverse=(sort == "name_desc"))
-    # sort() is stable, so plugins released on the same day stay A - Z.
-    if sort == "recently_added":
-        plugins.sort(key=_first_released_date, reverse=True)
-    elif sort == "recently_updated":
-        plugins.sort(key=_last_updated_date, reverse=True)
-    return plugins
 
 
 def _charstr(char):
@@ -270,42 +192,6 @@ def _by_scale(a, b, c):
         b if u is babase.UIScale.MEDIUM else
         c
     )
-
-
-def _wrap_markdown_bullets(source_lines, max_width, scale):
-    """Reflow markdown bullets so every rendered line fits `max_width`.
-
-    CHANGELOG.md hard-wraps its bullets across several source lines, so the
-    lines are first stitched back into whole bullets and then re-wrapped to
-    the width we actually have. Drawing the source lines as-is left each one
-    a different length, and since a text widget shrinks itself to its own
-    maxwidth, long lines rendered visibly smaller than short ones.
-    """
-    bullets = []
-    for line in source_lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith(("-", "*")) or not bullets:
-            bullets.append(stripped.lstrip("-*").strip())
-        else:
-            # A continuation of the bullet above it.
-            bullets[-1] += " " + stripped
-
-    lines = []
-    for bullet in bullets:
-        prefix, current = "- ", ""
-        for word in bullet.split():
-            candidate = f"{current} {word}" if current else word
-            width = bui.get_string_width(prefix + candidate, suppress_warning=True)
-            if current and width * scale > max_width:
-                lines.append(prefix + current)
-                # Indent wrapped remainders under the bullet's text.
-                prefix, current = "   ", word
-            else:
-                current = candidate
-        lines.append(prefix + current)
-    return lines
 
 
 REGEXP = {
@@ -1203,6 +1089,28 @@ class Plugin:
                               color=(1, 0, 0))
             bui.getsound('error').play()
 
+    @staticmethod
+    def _released_on_date(info):
+        """A catalog version entry's release date, or datetime.min if unreadable.
+
+        Custom sources aren't stamped by our CI, so don't trust their dates.
+        """
+        try:
+            return datetime.strptime(info["released_on"], "%d-%m-%Y")
+        except (KeyError, TypeError, ValueError):
+            return datetime.min
+
+    def first_released_date(self):
+        dates = [self._released_on_date(info) for info in self.info["versions"].values()]
+        return min((date for date in dates if date != datetime.min), default=datetime.min)
+
+    def last_updated_date(self):
+        # The newest release this game can run, so a plugin doesn't look freshly
+        # updated just because it got a release for another API.
+        versions = list(self.info["versions"].values())
+        runnable = [info for info in versions if _runs_on_this_build(info)]
+        return max(map(self._released_on_date, runnable or versions), default=datetime.min)
+
 
 class PluginManager:
     def __init__(self):
@@ -1367,13 +1275,13 @@ class PluginManager:
         ahead of the index is never "updated" backwards.
         """
         index = await self.get_index()
-        current = _version_key(PLUGIN_MANAGER_VERSION)
+        current = self._version_key(PLUGIN_MANAGER_VERSION)
         for version, info in index["versions"].items():
             if not _runs_on_this_build(info):
                 # Another API, or built for a newer game than this one; fall
                 # back to the newest version below it that this build can run.
                 continue
-            target = _version_key(version)
+            target = self._version_key(version)
             if current is None or target is None or target <= current:
                 return None
             # Always fetch at the release's own commit, never the branch:
@@ -1402,7 +1310,7 @@ class PluginManager:
                 raise MD5CheckSumFailed("MD5 checksum failed during plugin manager update.")
         except (MD5CheckSumFailed, urllib.error.URLError):
             logger.warning("Self-update to v%s failed.", to_version, exc_info=True)
-            _record_update_failure(to_version)
+            self._record_update_failure(to_version)
             raise
         with open(self.module_path, "wb") as fout:
             fout.write(content)
@@ -1413,6 +1321,31 @@ class PluginManager:
 
     async def soft_refresh(self):
         pass
+
+    @staticmethod
+    def _version_key(version):
+        """A version string as a comparable tuple, or None if it isn't x.y.z.
+
+        CI parses versions the same way (test/auto_apply_version_metadata.py's
+        get_comparable_version_tuple_from_string); this file can't import it.
+        """
+        try:
+            return tuple(int(part) for part in version.split("."))
+        except (AttributeError, ValueError):
+            return None
+
+    @staticmethod
+    def _record_update_failure(to_version):
+        failures = babase.app.config["Community Plugin Manager"][UPDATE_FAILURES_CONFIG_KEY] + 1
+        _set_update_failures(failures)
+        # Once, rather than every launch from here on; a successful update
+        # (or catching up some other way) resets the count.
+        if failures == UPDATE_FAILURES_BEFORE_NOTICE:
+            bui.screenmessage(
+                f"Plugin Manager couldn't update itself to v{to_version} "
+                f"({failures} tries). Reinstall it from {REPOSITORY_URL}/releases/latest",
+                color=(1, 0.5, 0),
+            )
 
 
 class ChangelogWindow(popup.PopupWindow):
@@ -1514,7 +1447,7 @@ class ChangelogWindow(popup.PopupWindow):
         if h_align == 'left':
             # Leave headroom below `maxwidth` so no line ends up shrunk
             # (and thus smaller than its neighbours) by a rounding hair.
-            logs = _wrap_markdown_bullets(logs, text_width * 0.95, body_scale)
+            logs = self._wrap_markdown_bullets(logs, text_width * 0.95, body_scale)
 
         content_height = max(scroll_height, line_height * len(logs) + 20)
         content = bui.containerwidget(
@@ -1544,6 +1477,42 @@ class ChangelogWindow(popup.PopupWindow):
         bui.getsound('swish').play()
         _remove_popup(self)
         bui.containerwidget(edit=self._root_widget, transition='out_scale')
+
+    @staticmethod
+    def _wrap_markdown_bullets(source_lines, max_width, scale):
+        """Reflow markdown bullets so every rendered line fits `max_width`.
+
+        CHANGELOG.md hard-wraps its bullets across several source lines, so the
+        lines are first stitched back into whole bullets and then re-wrapped to
+        the width we actually have. Drawing the source lines as-is left each one
+        a different length, and since a text widget shrinks itself to its own
+        maxwidth, long lines rendered visibly smaller than short ones.
+        """
+        bullets = []
+        for line in source_lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith(("-", "*")) or not bullets:
+                bullets.append(stripped.lstrip("-*").strip())
+            else:
+                # A continuation of the bullet above it.
+                bullets[-1] += " " + stripped
+
+        lines = []
+        for bullet in bullets:
+            prefix, current = "- ", ""
+            for word in bullet.split():
+                candidate = f"{current} {word}" if current else word
+                width = bui.get_string_width(prefix + candidate, suppress_warning=True)
+                if current and width * scale > max_width:
+                    lines.append(prefix + current)
+                    # Indent wrapped remainders under the bullet's text.
+                    prefix, current = "   ", word
+                else:
+                    current = candidate
+            lines.append(prefix + current)
+        return lines
 
 
 class AuthorsWindow(popup.PopupWindow):
@@ -3226,7 +3195,7 @@ class PluginManagerWindow(bui.MainWindow):
             plugins = category_plugins
 
         # Returns a new list, leaving the category's own one in its original order.
-        plugins = _sort_plugins(plugins, self.selected_sort)
+        plugins = self._sort_plugins(plugins, self.selected_sort)
 
         if plugins == self._last_filter_plugins and not refresh:
             # Plugins names to draw on UI are already drawn.
@@ -3384,6 +3353,16 @@ class PluginManagerWindow(bui.MainWindow):
 
     def soft_refresh(self):
         pass
+
+    @staticmethod
+    def _sort_plugins(plugins, sort):
+        plugins = sorted(plugins, key=lambda plugin: plugin.name, reverse=(sort == "name_desc"))
+        # sort() is stable, so plugins released on the same day stay A - Z.
+        if sort == "recently_added":
+            plugins.sort(key=Plugin.first_released_date, reverse=True)
+        elif sort == "recently_updated":
+            plugins.sort(key=Plugin.last_updated_date, reverse=True)
+        return plugins
 
 
 class PluginManagerSettingsWindow(popup.PopupWindow):
@@ -4057,71 +4036,6 @@ elif AllSettingsWindow is not None:
                 logger.exception('Error restoring state for %s.', self)
 
 
-def _settings_window_layout(cls):
-    # WIDER keeps WIDE's height but follows the screen's width at
-    # medium/large scale; at small scale it's identical to WIDE.
-    return dui2.WindowLayout.WIDER
-
-
-def _settings_width_fraction(stock):
-    """WIDER_SCREEN_WIDTH_FRACTION giving the settings window just the width
-    its button row needs (never more than the stock fraction)."""
-    uiscale = bui.app.ui_v1.uiscale
-    if uiscale is babase.UIScale.SMALL:
-        # WIDER ignores the fraction there; windows fill the screen.
-        return stock
-    layout = dui2.WindowLayout.WIDER
-    # Inverse of layout_geometry()'s WIDER width (fraction * screen width /
-    # root scale) and of window framing's page width (width - side insets
-    # + scroll overhang).
-    needed = (_SETTINGS_ROW_WIDTH + docui_layout.window_insets(layout)[0]
-              - docui_layout.window_scroll_overhang(layout))
-    screen_width = bui.get_virtual_screen_size()[0]
-    return min(stock, needed * docui_layout.root_scale(uiscale) / screen_width)
-
-
-def _wrap_window_init(func):
-    # WIDER windows take 85% of the screen width, far more than the
-    # settings row needs at large scale. layout_geometry() reads that
-    # fraction from its module on every call, so lower it while the
-    # settings window is built. That's done here rather than in
-    # create_window because back navigation and resizes rebuild windows
-    # straight through __init__.
-    def wrapper(self, controller, *args, **kwargs):
-        if not isinstance(controller, PlugmanSettingsController):
-            return func(self, controller, *args, **kwargs)
-        stock = docui_layout.WIDER_SCREEN_WIDTH_FRACTION
-        try:
-            fraction = _settings_width_fraction(stock)
-        except Exception:
-            # The engine reshuffled its layout helpers; a too-wide
-            # window beats no settings window.
-            logger.exception("Couldn't size the settings window; using the stock width.")
-            fraction = stock
-        docui_layout.WIDER_SCREEN_WIDTH_FRACTION = fraction
-        try:
-            return func(self, controller, *args, **kwargs)
-        finally:
-            docui_layout.WIDER_SCREEN_WIDTH_FRACTION = stock
-    return wrapper
-
-
-def _install_settings_patches():
-    if settingsdocui is None:
-        if AllSettingsWindow is None:
-            logger.warning("No settings window this build supports;"
-                           " the Plugin Manager button won't appear in settings.")
-            return
-        from bauiv1lib.settings import allsettings
-        allsettings.AllSettingsWindow = NewAllSettingsWindow
-        return
-    # The game imports AllSettingsController by name when the settings
-    # button is pressed, so rebinding it here is enough.
-    settingsdocui.AllSettingsController = PlugmanSettingsController
-    settingsdocui.SettingsRoute.get_window_layout = classmethod(_settings_window_layout)
-    docui_window.DocUIWindow.__init__ = _wrap_window_init(docui_window.DocUIWindow.__init__)
-
-
 # ba_meta export babase.Plugin
 class EntryPoint(babase.Plugin):
     def on_app_running(self) -> None:
@@ -4136,10 +4050,91 @@ class EntryPoint(babase.Plugin):
         # Then the optional pieces, each on its own so one breaking (an
         # engine change, say) costs only that piece.
         try:
-            babase.app.add_shutdown_task(_shutdown_network_pool())
+            babase.app.add_shutdown_task(self._shutdown_network_pool())
         except Exception:
             logger.exception("Failed to register the network pool shutdown.")
         try:
-            _install_settings_patches()
+            self._install_settings_patches()
         except Exception:
             logger.exception("Failed to patch the settings window.")
+
+    @staticmethod
+    async def _shutdown_network_pool() -> None:
+        """Drain _network_pool's workers so none outlive app shutdown.
+
+        ThreadPoolExecutor.shutdown(wait=True) blocks, so it's run on a
+        throwaway thread and awaited from here rather than blocking the
+        event loop (other shutdown tasks run concurrently with this one).
+        In-flight requests are bounded by NETWORK_REQUEST_TIMEOUT, so this
+        settles quickly.
+        """
+        done = asyncio.Event()
+
+        def _join() -> None:
+            _network_pool.shutdown(wait=True, cancel_futures=True)
+            loop.call_soon_threadsafe(done.set)
+
+        threading.Thread(target=_join, daemon=True).start()
+        await done.wait()
+
+    @staticmethod
+    def _install_settings_patches():
+        def _settings_window_layout(cls):
+            # WIDER keeps WIDE's height but follows the screen's width at
+            # medium/large scale; at small scale it's identical to WIDE.
+            return dui2.WindowLayout.WIDER
+
+        def _settings_width_fraction(stock):
+            """WIDER_SCREEN_WIDTH_FRACTION giving the settings window just the width
+            its button row needs (never more than the stock fraction)."""
+            uiscale = bui.app.ui_v1.uiscale
+            if uiscale is babase.UIScale.SMALL:
+                # WIDER ignores the fraction there; windows fill the screen.
+                return stock
+            layout = dui2.WindowLayout.WIDER
+            # Inverse of layout_geometry()'s WIDER width (fraction * screen width /
+            # root scale) and of window framing's page width (width - side insets
+            # + scroll overhang).
+            needed = (_SETTINGS_ROW_WIDTH + docui_layout.window_insets(layout)[0]
+                      - docui_layout.window_scroll_overhang(layout))
+            screen_width = bui.get_virtual_screen_size()[0]
+            return min(stock, needed * docui_layout.root_scale(uiscale) / screen_width)
+
+        def _wrap_window_init(func):
+            # WIDER windows take 85% of the screen width, far more than the
+            # settings row needs at large scale. layout_geometry() reads that
+            # fraction from its module on every call, so lower it while the
+            # settings window is built. That's done here rather than in
+            # create_window because back navigation and resizes rebuild windows
+            # straight through __init__.
+            def wrapper(self, controller, *args, **kwargs):
+                if not isinstance(controller, PlugmanSettingsController):
+                    return func(self, controller, *args, **kwargs)
+                stock = docui_layout.WIDER_SCREEN_WIDTH_FRACTION
+                try:
+                    fraction = _settings_width_fraction(stock)
+                except Exception:
+                    # The engine reshuffled its layout helpers; a too-wide
+                    # window beats no settings window.
+                    logger.exception("Couldn't size the settings window; using the stock width.")
+                    fraction = stock
+                docui_layout.WIDER_SCREEN_WIDTH_FRACTION = fraction
+                try:
+                    return func(self, controller, *args, **kwargs)
+                finally:
+                    docui_layout.WIDER_SCREEN_WIDTH_FRACTION = stock
+            return wrapper
+
+        if settingsdocui is None:
+            if AllSettingsWindow is None:
+                logger.warning("No settings window this build supports;"
+                               " the Plugin Manager button won't appear in settings.")
+                return
+            from bauiv1lib.settings import allsettings
+            allsettings.AllSettingsWindow = NewAllSettingsWindow
+            return
+        # The game imports AllSettingsController by name when the settings
+        # button is pressed, so rebinding it here is enough.
+        settingsdocui.AllSettingsController = PlugmanSettingsController
+        settingsdocui.SettingsRoute.get_window_layout = classmethod(_settings_window_layout)
+        docui_window.DocUIWindow.__init__ = _wrap_window_init(docui_window.DocUIWindow.__init__)
