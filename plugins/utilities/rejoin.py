@@ -9,7 +9,8 @@ plugman = dict(
     description="Deprecated - Better use Power plugin. Adds a button in pause menu, which rejoins current server once clicked! if didn't work, just click again and again. if still, then party is full.",
     external_url="https://brobordd.github.io/byBordd",
     authors=[
-        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com",
+            "discord": "BrotherBoard", "github": "BroBordd"},
     ],
     version="2.0.4",
 )
