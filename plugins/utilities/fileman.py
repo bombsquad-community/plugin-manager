@@ -80,7 +80,7 @@ plugman = dict(
     description="Advanced file manager. Adds a button to settings menu. Experimental. Read code to know more.",
     external_url="https://brobordd.github.io/byBordd",
     authors=[
-        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": ""},
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
     ],
     version="1.0.1",
 )
