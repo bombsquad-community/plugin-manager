@@ -74,7 +74,7 @@ plugman = dict(
     description="Live Plugin Action. Beta. Adds a dev console tab for plugin management. For full features, read the first lines in the py file, or look in the source.",
     external_url="https://brobordd.github.io/byBordd",
     authors=[
-        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": ""},
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
     ],
     version="1.5.1",
 )
