@@ -19,7 +19,6 @@ import _baplus
 import _babase
 import babase
 from bauiv1lib.fileselector import FileSelectorWindow
-from bauiv1lib.sendinfo import SendInfoWindow
 from bauiv1lib.confirm import ConfirmWindow
 import bauiv1 as bui
 import os
@@ -29,6 +28,16 @@ import logging
 from babase._general import Call
 from typing import TYPE_CHECKING
 from baenv import TARGET_BALLISTICA_BUILD
+
+plugman = dict(
+    plugin_name="file_share",
+    description="share/import mods, replays, custom characters/maps with link or QR code",
+    external_url="https://youtu.be/qtGsFU4cgic",
+    authors=[
+        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": "imayushsaini"},
+    ],
+    version="1.1.2",
+)
 if TYPE_CHECKING:
     from typing import Any, Callable, Sequence
 
@@ -85,19 +94,88 @@ class UploadConfirmation(ConfirmWindow):
         ShowURLWindow(url)
 
 
-class InputWindow(SendInfoWindow):
-    def __init__(
-            self, modal: bool = True, origin_widget: bui.Widget | None = None, path=None):
-        super().__init__(modal=modal, legacy_code_mode=True, origin_widget=origin_widget)
-        bui.textwidget(edit=self._text_field, max_chars=300)
+class InputWindow(bui.Window):
+    """Asks for the link of a file to download into the current folder.
+
+    This used to subclass bauiv1lib.sendinfo.SendInfoWindow, which BombSquad
+    1.8 replaced with a doc-ui page, so it builds its own small window now.
+    """
+
+    def __init__(self, origin_widget: bui.Widget | None = None, path=None):
         self._path = path
+        width, height = 600, 250
+        uiscale = bui.app.ui_v1.uiscale
+        if origin_widget is not None:
+            self._transition_out = 'out_scale'
+            transition = 'in_scale'
+            scale_origin = origin_widget.get_screen_space_center()
+        else:
+            self._transition_out = 'out_right'
+            transition = 'in_right'
+            scale_origin = None
+        super().__init__(root_widget=bui.containerwidget(
+            size=(width, height),
+            transition=transition,
+            scale_origin_stack_offset=scale_origin,
+            toolbar_visibility='menu_minimal_no_back',
+            scale=(1.8 if uiscale is bui.UIScale.SMALL else
+                   1.4 if uiscale is bui.UIScale.MEDIUM else 1.0),
+        ))
+        bui.textwidget(
+            parent=self._root_widget,
+            text="Download a file from a link",
+            position=(width * 0.5, height - 40),
+            size=(0, 0),
+            h_align='center',
+            v_align='center',
+            maxwidth=width * 0.9,
+        )
+        self._text_field = bui.textwidget(
+            parent=self._root_widget,
+            position=(40, height - 130),
+            size=(width - 80, 46),
+            text='',
+            h_align='left',
+            v_align='center',
+            max_chars=300,
+            color=(0.9, 0.9, 0.9, 1.0),
+            description="Link",
+            editable=True,
+            autoselect=True,
+            padding=4,
+            on_return_press_call=self._do_enter,
+        )
+        cancel_button = bui.buttonwidget(
+            parent=self._root_widget,
+            position=(40, 30),
+            size=(200, 60),
+            label=bui.Lstr(resource='cancelText'),
+            autoselect=True,
+            on_activate_call=self.close,
+        )
+        enter_button = bui.buttonwidget(
+            parent=self._root_widget,
+            position=(width - 240, 30),
+            size=(200, 60),
+            label="Download",
+            autoselect=True,
+            on_activate_call=self._do_enter,
+        )
         self.message_widget = bui.textwidget(
             parent=self._root_widget,
             text="put only trusted link",
-            position=(170, 230 - 200 - 30),
+            position=(width * 0.5, height - 160),
             color=(0.8, 0.8, 0.8, 1.0),
-            size=(90, 30),
+            size=(0, 0),
             h_align='center',
+            v_align='center',
+            scale=0.8,
+        )
+        bui.containerwidget(
+            edit=self._root_widget,
+            cancel_button=cancel_button,
+            start_button=enter_button,
+            selected_child=self._text_field,
         )
 
     def _do_enter(self):
