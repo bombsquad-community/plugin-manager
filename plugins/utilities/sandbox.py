@@ -25,7 +25,7 @@ plugman = dict(
     description="Spawn, control and bots, change music, add teams, spawn objects, change game values in real time, and much more!",
     external_url="https://brobordd.github.io/byBordd",
     authors=[
-        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": ""},
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
     ],
     version="1.2.3",
 )
