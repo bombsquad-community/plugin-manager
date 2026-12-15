@@ -17,9 +17,9 @@ plugman = dict(
     description="Get floating stars with colorful text",
     external_url="",
     authors=[
-        {"name": "BsRush_Mod", "email": "", "discord": ""},
+        {"name": "BsRush_Mod", "email": "", "discord": "", "github": ""},
     ],
-    version="1.0.0",
+    version="1.0.1",
 )
 
 
@@ -33,14 +33,19 @@ TEXT_CONTENT = "\ue00cBsRush Mod\ue00c"
 TEXT_SIZE = 0.01
 TEXT_COLOR = (1, 1, 1)
 
+# Kept in our own module rather than on Map: other plugins patch
+# Map.__init__ too, and a shared attribute such as Map._old_init gets
+# overwritten by whichever of them loads last, making the patches call
+# themselves until the stack overflows.
+_original_map_init = Map.__init__
+
 # ba_meta export babase.Plugin
 
 
 class UwUuser(babase.Plugin):
-    Map._old_init = Map.__init__
 
     def _new_init(self, vr_overlay_offset: Optional[Sequence[float]] = None) -> None:
-        self._old_init(vr_overlay_offset)
+        _original_map_init(self, vr_overlay_offset)
         in_game = not isinstance(bs.get_foreground_host_session(), MainMenuSession)
         if not in_game:
             return
