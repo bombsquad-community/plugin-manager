@@ -2832,6 +2832,7 @@
         }
       ],
       "versions": {
+        "1.0.5": null,
         "1.0.4": {
           "api_version": 9,
           "min_engine_build": 0,
