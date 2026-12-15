@@ -49,10 +49,17 @@
           "name": "Startingbat",
           "email": "",
           "discord": "startingbat",
-          "github": ""
+          "github": "Startingbat"
         }
       ],
       "versions": {
+        "1.0.1": {
+          "api_version": 9,
+          "min_engine_build": 0,
+          "commit_sha": "64a0708d",
+          "released_on": "15-12-2026",
+          "md5sum": "0f2767a0ec1625d22e51a1d586b560cc"
+        },
         "1.0.0": {
           "api_version": 9,
           "commit_sha": "4a20493",
