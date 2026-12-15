@@ -1,0 +1,95 @@
+name: UI Crawl
+
+# Runs the real game with every API 9 plugin of the catalog installed, clicks
+# through every window it can reach and reports the errors: which plugins fail
+# only together, and which are broken on their own. The report is the job's
+# summary; report.json and the full logs are in the artifact.
+#
+# It only reports. Errors in plugins don't make it red, only a result that can't
+# be trusted does (see crawl_all() in test/ui_crawl/run.py).
+# The asset cache is saved before any plugin has run, so that a plugin can't
+#   change what later runs use.
+#   - No pull_request trigger: this takes far too long to gate a PR on.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-crawl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  crawl:
+    # Forks can start it by hand, but don't get a nightly run.
+    if: github.event_name != 'schedule' || github.repository == 'bombsquad-community/plugin-manager'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # The game to test. This is the only line to change for a new version.
+      #
+      # Tags: https://github.com/efroemling/ballistica/pkgs/container/ballistica%2Fbombsquad_gui
+      # Use a debug_v<version>_x86_64 tag, and keep the digest: a tag can be moved
+      # to another image. To get it:
+      #   docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'
+      UI_CRAWL_IMAGE: ghcr.io/efroemling/ballistica/bombsquad_gui:debug_v1.8.10_x86_64@sha256:714c0bda5218096a72e3d47e9fb42d55f746526c2d771fb39caf956283f2470c
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set the work folder
+        run: echo "WORK=$RUNNER_TEMP/ui-crawl" >> "$GITHUB_ENV"
+
+      # A new image needs other assets, so the image is the key.
+      - name: Restore the game's assets
+        id: assets
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ui-crawl/assets-cache
+          key: ui-crawl-assets-${{ env.UI_CRAWL_IMAGE }}
+
+      - name: Get the game
+        run: python test/ui_crawl/run.py pull --work "$WORK"
+
+      - name: Download the game's assets
+        if: steps.assets.outputs.cache-hit != 'true'
+        run: python test/ui_crawl/run.py fill --work "$WORK"
+
+      # Must stay before the crawl, so that a plugin cannot modify
+      # the assets that other runs use.
+      - name: Save the game's assets
+        if: steps.assets.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ui-crawl/assets-cache
+          key: ui-crawl-assets-${{ env.UI_CRAWL_IMAGE }}
+
+      - name: Crawl
+        run: python test/ui_crawl/run.py crawl --work "$WORK"
+
+      - name: Show the report
+        if: always()
+        run: |
+          if [ -f "$WORK/report/report.md" ]; then
+            cat "$WORK/report/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the report and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-crawl
+          path: |
+            ${{ runner.temp }}/ui-crawl/report
+            ${{ runner.temp }}/ui-crawl/runs/*/log*.txt
+            ${{ runner.temp }}/ui-crawl/runs/*/launches.json
+          retention-days: 30
