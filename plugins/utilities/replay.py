@@ -48,7 +48,7 @@ plugman = dict(
             "github": "BroBordd"
         },
     ],
-    version='3.1.1',
+    version='3.1.2',
 )
 
 VER = '3.1.1'
@@ -1654,6 +1654,10 @@ class View:
         bui.containerwidget(edit=root, selected_child=scroll)
 
     def select(self, name):
+        # Selection can still move while the tab is being torn down,
+        # after our text widgets are gone.
+        if not self.name_text or not self.path_text:
+            return
         self.selected = name
         bui.textwidget(edit=self.name_text, text=name, color=self.WHITE)
         bui.textwidget(
