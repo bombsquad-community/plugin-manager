@@ -941,6 +941,7 @@
         }
       ],
       "versions": {
+        "3.0.1": null,
         "3.0.0": {
           "api_version": 9,
           "commit_sha": "5273a71",
