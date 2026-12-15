@@ -20,6 +20,17 @@ from bascenev1lib.actor.powerupbox import PowerupBox
 from bascenev1lib.actor.bomb import TNTSpawner
 from os import listdir as ls
 
+plugman = dict(
+    plugin_name="sandbox",
+    description="Spawn, control and bots, change music, add teams, spawn objects, change game values in real time, and much more!",
+    external_url="https://brobordd.github.io/byBordd",
+    authors=[
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com",
+            "discord": "BrotherBoard", "github": "BroBordd"},
+    ],
+    version="1.2.3",
+)
+
 
 def error(real):  # not fake
     bui.getsound('error').play()
@@ -1757,11 +1768,17 @@ class Nice(igm):
         elif typ == "str":
             v = value  # string anything u like
         elif typ == "Texture":
-            if value not in all_texture:
-                error(f"Unknown texture '{value}',\nuse 'white', 'black' or 'null' for empty ones")
+            unknown = (f"Unknown texture '{value}',\n"
+                       "use 'white', 'black' or 'null' for empty ones")
+            if all_texture and value not in all_texture:
+                error(unknown)
                 return
-            with ga().context:
-                v = bs.gettexture(value)
+            try:
+                with ga().context:
+                    v = bs.gettexture(value)
+            except Exception:
+                error(unknown)
+                return
         # apply value to node
         try:
             with ga().context:
@@ -5937,5 +5954,28 @@ class byBordd(ba.Plugin):
         igm._refresh_in_game = Nice.Button(igm._refresh_in_game)
 
 
+def _list_textures() -> list:
+    """Names of the loose textures the game can load.
+
+    This used to list the relative path ba_data/textures, which only worked
+    when the game ran from its own folder. Since 1.8 the stock textures come
+    from asset packages and may have no folder at all, so an empty list is
+    possible; texture values are then checked by trying to load them.
+    """
+    import os
+    env = ba.app.env
+    dirs = [os.path.join(env.data_directory, 'ba_data', 'textures')]
+    if env.python_directory_user is not None:
+        # 1.8.10+ also loads loose textures from the mods folder.
+        dirs.append(os.path.join(env.python_directory_user, 'textures'))
+    names = set()
+    for d in dirs:
+        try:
+            names.update(os.path.splitext(i)[0] for i in ls(d))
+        except OSError:
+            pass
+    return sorted(names)
+
+
 # All Textures (generated)
-all_texture = [i[:-4] for i in ls("ba_data/textures")]
+all_texture = _list_textures()
