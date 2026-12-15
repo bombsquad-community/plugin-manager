@@ -1327,7 +1327,7 @@ class PluginManager:
 class ChangelogWindow(popup.PopupWindow):
     def __init__(self, origin_widget):
         self.scale_origin = origin_widget.get_screen_space_center()
-        s = 1.65 if _uiscale() is babase.UIScale.SMALL else 1.39 if _uiscale() is babase.UIScale.MEDIUM else 1.67
+        s = _by_scale(1.65, 1.39, 1.67)
         width = 400 * s
         height = width * 0.6
         color = (1, 1, 1)
@@ -1338,8 +1338,7 @@ class ChangelogWindow(popup.PopupWindow):
             size=(width, height),
             on_outside_click_call=self._back,
             transition=transition,
-            scale=(1.5 if _uiscale() is babase.UIScale.SMALL else 1.5 if _uiscale()
-                   is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(1.5, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
 
@@ -1494,7 +1493,7 @@ class AuthorsWindow(popup.PopupWindow):
     def __init__(self, authors_info, origin_widget):
         self.authors_info = authors_info
         self.scale_origin = origin_widget.get_screen_space_center()
-        s = 1.25 if _uiscale() is babase.UIScale.SMALL else 1.39 if _uiscale() is babase.UIScale.MEDIUM else 1.67
+        s = _by_scale(1.25, 1.39, 1.67)
         width = 400 * s
         height = width * 0.8
         color = (1, 1, 1)
@@ -1505,8 +1504,7 @@ class AuthorsWindow(popup.PopupWindow):
             size=(width, height),
             on_outside_click_call=self._back,
             transition=transition,
-            scale=(1.5 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(1.5, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
 
@@ -1625,7 +1623,7 @@ class PluginWindow(popup.PopupWindow):
     async def draw_ui(self):
         bui.getsound('swish').play()
         b_text_color = (0.75, 0.7, 0.8)
-        s = 1.25 if _uiscale() is babase.UIScale.SMALL else 1.39 if babase.UIScale.MEDIUM else 1.67
+        s = _by_scale(1.25, 1.39, 1.39)
         width = 450 * s
         height = 120 + 100 * s
         color = (1, 1, 1)
@@ -1635,8 +1633,7 @@ class PluginWindow(popup.PopupWindow):
             size=(width, height),
             on_outside_click_call=self._cancel,
             transition=self.transition,
-            scale=(2.1 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(2.1, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
 
@@ -2426,8 +2423,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             size=(400, 340),
             on_outside_click_call=self._ok,
             transition=transition,
-            scale=(2.1 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(2.1, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin,
             on_cancel_call=self._ok
         )
@@ -2446,12 +2442,9 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             maxwidth=270,
         )
 
-        scroll_size_x = (290 if _uiscale() is babase.UIScale.SMALL else
-                         300 if _uiscale() is babase.UIScale.MEDIUM else 290)
-        scroll_size_y = (170 if _uiscale() is babase.UIScale.SMALL else
-                         185 if _uiscale() is babase.UIScale.MEDIUM else 180)
-        scroll_pos_x = (55 if _uiscale() is babase.UIScale.SMALL else
-                        40 if _uiscale() is babase.UIScale.MEDIUM else 60)
+        scroll_size_x = _by_scale(290, 300, 290)
+        scroll_size_y = _by_scale(170, 185, 180)
+        scroll_pos_x = _by_scale(55, 40, 60)
         scroll_pos_y = 105
 
         self._scrollwidget = bui.scrollwidget(
@@ -2489,9 +2482,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             draw_controller=delete_source_button
         )
 
-        warning_pos_x = (43 if _uiscale() is babase.UIScale.SMALL else
-                         35 if _uiscale() is babase.UIScale.MEDIUM else
-                         48)
+        warning_pos_x = _by_scale(43, 35, 48)
         bui.textwidget(
             parent=self._root_widget,
             position=(warning_pos_x, 74),
@@ -2774,12 +2765,8 @@ class PluginManagerWindow(bui.MainWindow):
 
         loop.create_task(self.draw_index())
 
-        self._width = (700 if _uiscale() is babase.UIScale.SMALL
-                       else 550 if _uiscale() is babase.UIScale.MEDIUM
-                       else 570)
-        self._height = (500 if _uiscale() is babase.UIScale.SMALL
-                        else 422 if _uiscale() is babase.UIScale.MEDIUM
-                        else 500)
+        self._width = _by_scale(700, 550, 570)
+        self._height = _by_scale(500, 422, 500)
         top_extra = 20 if _uiscale() is babase.UIScale.SMALL else 0
 
         if origin_widget:
@@ -2789,19 +2776,15 @@ class PluginManagerWindow(bui.MainWindow):
             root_widget=bui.containerwidget(
                 size=(self._width, self._height + top_extra),
                 toolbar_visibility="menu_minimal",
-                scale=(1.9 if _uiscale() is babase.UIScale.SMALL
-                       else 1.5 if _uiscale() is babase.UIScale.MEDIUM
-                       else 1.0),
+                scale=_by_scale(1.9, 1.5, 1.0),
                 stack_offset=(0, -25) if _uiscale() is babase.UIScale.SMALL else (0, 0)
             ),
             transition=transition,
             origin_widget=origin_widget,
         )
 
-        back_pos_x = 5 + (37 if _uiscale() is babase.UIScale.SMALL else
-                          27 if _uiscale() is babase.UIScale.MEDIUM else 68)
-        back_pos_y = self._height - (95 if _uiscale() is babase.UIScale.SMALL else
-                                     65 if _uiscale() is babase.UIScale.MEDIUM else 50)
+        back_pos_x = 5 + _by_scale(37, 27, 68)
+        back_pos_y = self._height - _by_scale(95, 65, 50)
 
         if _uiscale() is bui.UIScale.SMALL:
             self._back_button = None
@@ -2821,8 +2804,7 @@ class PluginManagerWindow(bui.MainWindow):
 
             bui.containerwidget(edit=self._root_widget, cancel_button=back_button)
 
-        title_pos = self._height - (83 if _uiscale() is babase.UIScale.SMALL else
-                                    50 if _uiscale() is babase.UIScale.MEDIUM else 50)
+        title_pos = self._height - _by_scale(83, 50, 50)
         bui.textwidget(
             parent=self._root_widget,
             position=(-10, title_pos),
@@ -2835,8 +2817,7 @@ class PluginManagerWindow(bui.MainWindow):
             maxwidth=270,
         )
 
-        loading_pos_y = self._height - (275 if _uiscale() is babase.UIScale.SMALL else
-                                        235 if _uiscale() is babase.UIScale.MEDIUM else 270)
+        loading_pos_y = self._height - _by_scale(275, 235, 270)
 
         self._plugin_manager_status_text = bui.textwidget(
             parent=self._root_widget,
@@ -2921,14 +2902,10 @@ class PluginManagerWindow(bui.MainWindow):
             await self.select_category("All")
 
     def draw_plugins_scroll_bar(self):
-        scroll_size_x = self.scrollx = (515 if _uiscale() is babase.UIScale.SMALL else
-                                        430 if _uiscale() is babase.UIScale.MEDIUM else 420)
-        scroll_size_y = (245 if _uiscale() is babase.UIScale.SMALL else
-                         265 if _uiscale() is babase.UIScale.MEDIUM else 335)
-        scroll_pos_x = (70 if _uiscale() is babase.UIScale.SMALL else
-                        50 if _uiscale() is babase.UIScale.MEDIUM else 70)
-        scroll_pos_y = (100 if _uiscale() is babase.UIScale.SMALL else
-                        35 if _uiscale() is babase.UIScale.MEDIUM else 40)
+        scroll_size_x = self.scrollx = _by_scale(515, 430, 420)
+        scroll_size_y = _by_scale(245, 265, 335)
+        scroll_pos_x = _by_scale(70, 50, 70)
+        scroll_pos_y = _by_scale(100, 35, 40)
         self._scrollwidget = sw = bui.scrollwidget(
             parent=self._root_widget,
             size=(scroll_size_x, scroll_size_y),
@@ -2951,10 +2928,8 @@ class PluginManagerWindow(bui.MainWindow):
 
     def draw_filter_button(self, category):
         """One button that sums up the current view and opens PluginFilterWindow."""
-        pos_x = (393 if _uiscale() is babase.UIScale.SMALL else
-                 293 if _uiscale() is babase.UIScale.MEDIUM else 323)
-        pos_y = self._height - (141 if _uiscale() is babase.UIScale.SMALL else
-                                110 if _uiscale() is babase.UIScale.MEDIUM else 110)
+        pos_x = _by_scale(393, 293, 323)
+        pos_y = self._height - _by_scale(141, 110, 110)
         label = f"{category} | {SORT_OPTIONS[self.selected_sort][1]}"
         if self.show_incompatible:
             label += " | +Incompatible"
@@ -2984,22 +2959,16 @@ class PluginManagerWindow(bui.MainWindow):
             ) if b.exists() else None
 
     def draw_search_bar(self):
-        search_bar_pos_x = (85 if _uiscale() is babase.UIScale.SMALL else
-                            68 if _uiscale() is babase.UIScale.MEDIUM else 75)
+        search_bar_pos_x = _by_scale(85, 68, 75)
         search_bar_pos_y = self._height - (
-            145 if _uiscale() is babase.UIScale.SMALL else
-            110 if _uiscale() is babase.UIScale.MEDIUM else 116)
+            _by_scale(145, 110, 116))
 
-        search_bar_size_x = (320 if _uiscale() is babase.UIScale.SMALL else
-                             230 if _uiscale() is babase.UIScale.MEDIUM else 260)
+        search_bar_size_x = _by_scale(320, 230, 260)
         search_bar_size_y = (
-            35 if _uiscale() is babase.UIScale.SMALL else
-            35 if _uiscale() is babase.UIScale.MEDIUM else 45)
+            _by_scale(35, 35, 45))
 
-        filter_txt_pos_x = (60 if _uiscale() is babase.UIScale.SMALL else
-                            40 if _uiscale() is babase.UIScale.MEDIUM else 50)
-        filter_txt_pos_y = search_bar_pos_y + (3 if _uiscale() is babase.UIScale.SMALL else
-                                               4 if _uiscale() is babase.UIScale.MEDIUM else 8)
+        filter_txt_pos_x = _by_scale(60, 40, 50)
+        filter_txt_pos_y = search_bar_pos_y + _by_scale(3, 4, 8)
 
         bui.textwidget(parent=self._root_widget,
                        text="Filter",
@@ -3011,9 +2980,7 @@ class PluginManagerWindow(bui.MainWindow):
                        scale=0.5)
 
         filter_txt = babase.Lstr(resource='filterText')
-        search_bar_maxwidth = search_bar_size_x - (95 if _uiscale() is babase.UIScale.SMALL else
-                                                   77 if _uiscale() is babase.UIScale.MEDIUM else
-                                                   85)
+        search_bar_maxwidth = search_bar_size_x - _by_scale(95, 77, 85)
         self._filter_widget = bui.textwidget(
             parent=self._root_widget,
             text="",
@@ -3047,10 +3014,8 @@ class PluginManagerWindow(bui.MainWindow):
                 pass
 
     def draw_settings_icon(self):
-        settings_pos_x = (610 if _uiscale() is babase.UIScale.SMALL else
-                          500 if _uiscale() is babase.UIScale.MEDIUM else 510)
-        settings_pos_y = (130 if _uiscale() is babase.UIScale.SMALL else
-                          60 if _uiscale() is babase.UIScale.MEDIUM else 70)
+        settings_pos_x = _by_scale(610, 500, 510)
+        settings_pos_y = _by_scale(130, 60, 70)
         controller_button = bui.buttonwidget(
             parent=self._root_widget,
             position=(settings_pos_x, settings_pos_y),
@@ -3078,10 +3043,8 @@ class PluginManagerWindow(bui.MainWindow):
         )
 
     def draw_refresh_icon(self):
-        refresh_pos_x = (610 if _uiscale() is babase.UIScale.SMALL else
-                         500 if _uiscale() is babase.UIScale.MEDIUM else 510)
-        refresh_pos_y = (180 if _uiscale() is babase.UIScale.SMALL else
-                         108 if _uiscale() is babase.UIScale.MEDIUM else 120)
+        refresh_pos_x = _by_scale(610, 500, 510)
+        refresh_pos_y = _by_scale(180, 108, 120)
 
         controller_button = bui.buttonwidget(
             parent=self._root_widget,
@@ -3343,7 +3306,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
 
     async def draw_ui(self):
         b_text_color = (0.8, 0.8, 0.85)
-        s = 1.25 if _uiscale() is babase.UIScale.SMALL else 1.27 if _uiscale() is babase.UIScale.MEDIUM else 1.3
+        s = _by_scale(1.25, 1.27, 1.3)
         width = 380 * s
         height = 150 + 150 * s
         # A band above the button row for the title, so the centred Custom
@@ -3365,8 +3328,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             size=(width, height + title_band),
             on_outside_click_call=self._ok,
             transition=transition,
-            scale=(2.1 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(2.1, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
         _add_popup(self)
