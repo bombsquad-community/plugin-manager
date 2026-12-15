@@ -15,7 +15,7 @@ import re
 import os
 import copy
 import asyncio
-import pathlib
+import inspect
 import hashlib
 import weakref
 import threading
@@ -49,7 +49,7 @@ try:
     # Private engine names, read here so a rename lands in the except
     # below rather than failing the whole import. The row width is the
     # settings page's four stock buttons plus ours, with a button gap of
-    # breathing room each side (see _settings_width_fraction).
+    # breathing room each side (see EntryPoint._install_settings_patches).
     _StockSettingsController = settingsdocui.AllSettingsController
     _SETTINGS_ROW_WIDTH = (5 * settingsdocui._BW * settingsdocui._BUTTON_SCALE
                            + 6 * settingsdocui._BUTTON_SPACING)
@@ -69,7 +69,7 @@ except (ImportError, AttributeError):
 # meant for engine bugs. On older builds it's just a named logger.
 logger = logging.getLogger("ba.user.pluginmanager")
 
-PLUGIN_MANAGER_VERSION = "1.2.3"
+PLUGIN_MANAGER_VERSION = "1.2.4"
 
 # Oldest BombSquad build (babase.app.env.engine_build_number) this release
 # runs on. CI copies it into this version's index.json entry, and plugin
@@ -97,30 +97,26 @@ PLUGIN_DIRECTORY = babase.app.env.python_directory_user
 
 NETWORK_REQUEST_TIMEOUT = 10  # seconds
 
+# The plugin manager's own entry in the game's config. StartupTasks
+# creates and fills it in on every launch (see setup_config()).
+CONFIG_KEY = "Community Plugin Manager"
+
 # Consecutive failed self-updates (kept in the config) before the player
 # is told to reinstall by hand.
 UPDATE_FAILURES_CONFIG_KEY = "Failed Update Attempts"
 UPDATE_FAILURES_BEFORE_NOTICE = 3
 
 
+def _plugman_config():
+    """The plugin manager's entry in the game's config."""
+    return babase.app.config[CONFIG_KEY]
+
+
 def _set_update_failures(count):
-    config = babase.app.config["Community Plugin Manager"]
+    config = _plugman_config()
     if config[UPDATE_FAILURES_CONFIG_KEY] != count:
         config[UPDATE_FAILURES_CONFIG_KEY] = count
         babase.app.config.commit()
-
-
-def _record_update_failure(to_version):
-    failures = babase.app.config["Community Plugin Manager"][UPDATE_FAILURES_CONFIG_KEY] + 1
-    _set_update_failures(failures)
-    # Once, rather than every launch from here on; a successful update
-    # (or catching up some other way) resets the count.
-    if failures == UPDATE_FAILURES_BEFORE_NOTICE:
-        bui.screenmessage(
-            f"Plugin Manager couldn't update itself to v{to_version} "
-            f"({failures} tries). Reinstall it from {REPOSITORY_URL}/releases/latest",
-            color=(1, 0.5, 0),
-        )
 
 
 loop = babase.app.asyncio_loop
@@ -134,25 +130,6 @@ _network_pool = concurrent.futures.ThreadPoolExecutor(
     max_workers=4,
     thread_name_prefix="PluginManagerNetwork",
 )
-
-
-async def _shutdown_network_pool() -> None:
-    """Drain _network_pool's workers so none outlive app shutdown.
-
-    ThreadPoolExecutor.shutdown(wait=True) blocks, so it's run on a
-    throwaway thread and awaited from here rather than blocking the
-    event loop (other shutdown tasks run concurrently with this one).
-    In-flight requests are bounded by NETWORK_REQUEST_TIMEOUT, so this
-    settles quickly.
-    """
-    done = asyncio.Event()
-
-    def _join() -> None:
-        _network_pool.shutdown(wait=True, cancel_futures=True)
-        loop.call_soon_threadsafe(done.set)
-
-    threading.Thread(target=_join, daemon=True).start()
-    await done.wait()
 
 
 open_popups = []
@@ -180,18 +157,6 @@ def _runs_on_this_build(info):
             and info.get("min_engine_build", 0) <= babase.app.env.engine_build_number)
 
 
-def _version_key(version):
-    """A version string as a comparable tuple, or None if it isn't x.y.z.
-
-    CI parses versions the same way (test/auto_apply_version_metadata.py's
-    get_comparable_version_tuple_from_string); this file can't import it.
-    """
-    try:
-        return tuple(int(part) for part in version.split("."))
-    except (AttributeError, ValueError):
-        return None
-
-
 # Sort keys offered by the plugin list's filter popup, mapped to
 # (label in the popup, short label on the main window's filter button).
 SORT_OPTIONS = {
@@ -200,40 +165,6 @@ SORT_OPTIONS = {
     "recently_added": ("Recently Added", "Newest"),
     "recently_updated": ("Recently Updated", "Updated"),
 }
-
-
-def _released_on_date(info):
-    """A catalog version entry's release date, or datetime.min if unreadable.
-
-    Custom sources aren't stamped by our CI, so don't trust their dates.
-    """
-    try:
-        return datetime.strptime(info["released_on"], "%d-%m-%Y")
-    except (KeyError, TypeError, ValueError):
-        return datetime.min
-
-
-def _first_released_date(plugin):
-    dates = [_released_on_date(info) for info in plugin.info["versions"].values()]
-    return min((date for date in dates if date != datetime.min), default=datetime.min)
-
-
-def _last_updated_date(plugin):
-    # The newest release this game can run, so a plugin doesn't look freshly
-    # updated just because it got a release for another API.
-    versions = list(plugin.info["versions"].values())
-    runnable = [info for info in versions if _runs_on_this_build(info)]
-    return max(map(_released_on_date, runnable or versions), default=datetime.min)
-
-
-def _sort_plugins(plugins, sort):
-    plugins = sorted(plugins, key=lambda plugin: plugin.name, reverse=(sort == "name_desc"))
-    # sort() is stable, so plugins released on the same day stay A - Z.
-    if sort == "recently_added":
-        plugins.sort(key=_first_released_date, reverse=True)
-    elif sort == "recently_updated":
-        plugins.sort(key=_last_updated_date, reverse=True)
-    return plugins
 
 
 def _charstr(char):
@@ -248,7 +179,19 @@ def _charstr(char):
 
 
 def _uiscale(): return bui.app.ui_v1.uiscale
-def _regexp_friendly_class_name_shortcut(string): return string.replace(".", "\\.")
+
+
+def _ba_meta_export_regexp(export_types):
+    """Match a `# ba_meta export <type>` line and capture the class below it.
+
+    Mirrors the engine's own parsing closely enough for catalog plugins:
+    CRLF line endings, blank lines between the tag and the class, and any
+    class form (`Foo(Base):`, `Foo:`, `Foo[T](Base):`).
+    """
+    types = "|".join(re.escape(t) for t in export_types)
+    return re.compile(
+        rf"ba_meta export (?:{types})[ \t]*\r?\n(?:[ \t]*\r?\n)*class (\w+)".encode()
+    )
 
 
 def _by_scale(a, b, c):
@@ -260,60 +203,9 @@ def _by_scale(a, b, c):
     )
 
 
-def _wrap_markdown_bullets(source_lines, max_width, scale):
-    """Reflow markdown bullets so every rendered line fits `max_width`.
-
-    CHANGELOG.md hard-wraps its bullets across several source lines, so the
-    lines are first stitched back into whole bullets and then re-wrapped to
-    the width we actually have. Drawing the source lines as-is left each one
-    a different length, and since a text widget shrinks itself to its own
-    maxwidth, long lines rendered visibly smaller than short ones.
-    """
-    bullets = []
-    for line in source_lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith(("-", "*")) or not bullets:
-            bullets.append(stripped.lstrip("-*").strip())
-        else:
-            # A continuation of the bullet above it.
-            bullets[-1] += " " + stripped
-
-    lines = []
-    for bullet in bullets:
-        prefix, current = "- ", ""
-        for word in bullet.split():
-            candidate = f"{current} {word}" if current else word
-            width = bui.get_string_width(prefix + candidate, suppress_warning=True)
-            if current and width * scale > max_width:
-                lines.append(prefix + current)
-                # Indent wrapped remainders under the bullet's text.
-                prefix, current = "   ", word
-            else:
-                current = candidate
-        lines.append(prefix + current)
-    return lines
-
-
 REGEXP = {
-    "plugin_api_version": re.compile(b"(?<=ba_meta require api )(.*)"),
-    "plugin_entry_points": re.compile(
-        bytes(
-            "(ba_meta export (plugin|{})\n+class )(.*)\\(".format(
-                _regexp_friendly_class_name_shortcut("babase.Plugin"),
-            ),
-            "utf-8"
-        ),
-    ),
-    "minigames": re.compile(
-        bytes(
-            "(ba_meta export ({})\n+class )(.*)\\(".format(
-                _regexp_friendly_class_name_shortcut("bascenev1.GameActivity"),
-            ),
-            "utf-8"
-        ),
-    ),
+    "plugin_entry_points": _ba_meta_export_regexp(("plugin", "babase.Plugin")),
+    "minigames": _ba_meta_export_regexp(("bascenev1.GameActivity",)),
 }
 DISCORD_URL = "https://ballistica.net/discord"
 
@@ -559,9 +451,9 @@ class StartupTasks:
     def setup_config(self):
         # is_config_updated = False
         existing_plugin_manager_config = copy.deepcopy(
-            babase.app.config.get("Community Plugin Manager"))
+            babase.app.config.get(CONFIG_KEY))
 
-        plugin_manager_config = babase.app.config.setdefault("Community Plugin Manager", {})
+        plugin_manager_config = babase.app.config.setdefault(CONFIG_KEY, {})
         plugin_manager_config.setdefault("Custom Sources", [])
         installed_plugins = plugin_manager_config.setdefault("Installed Plugins", {})
         plugin_manager_config.setdefault(UPDATE_FAILURES_CONFIG_KEY, 0)
@@ -589,7 +481,7 @@ class StartupTasks:
             babase.app.config.commit()
 
     async def update_plugin_manager(self):
-        if not babase.app.config["Community Plugin Manager"]["Settings"]["Auto Update Plugin Manager"]:
+        if not _plugman_config()["Settings"]["Auto Update Plugin Manager"]:
             return
         # A failure to reach the index (offline, say) raises out of here
         # and isn't counted; only failures once an update is known to
@@ -611,7 +503,7 @@ class StartupTasks:
             bui.getsound('shieldUp').play()
 
     async def update_plugins(self):
-        if not babase.app.config["Community Plugin Manager"]["Settings"]["Auto Update Plugins"]:
+        if not _plugman_config()["Settings"]["Auto Update Plugins"]:
             return
         await self.plugin_manager.setup_index()
         all_plugins = await self.plugin_manager.categories["All"].get_plugins()
@@ -634,15 +526,15 @@ class StartupTasks:
             return True
 
     async def notify_new_plugins(self):
-        if not babase.app.config["Community Plugin Manager"]["Settings"]["Notify New Plugins"]:
+        if not _plugman_config()["Settings"]["Notify New Plugins"]:
             return
         show_max_names = 2
         await self.plugin_manager.setup_index()
         new_num_of_plugins = len(await self.plugin_manager.categories["All"].get_plugins())
         try:
-            existing_num_of_plugins = babase.app.config["Community Plugin Manager"]["Existing Number of Plugins"]
+            existing_num_of_plugins = _plugman_config()["Existing Number of Plugins"]
         except KeyError:
-            babase.app.config["Community Plugin Manager"]["Existing Number of Plugins"] = new_num_of_plugins
+            _plugman_config()["Existing Number of Plugins"] = new_num_of_plugins
             babase.app.config.commit()
             return
 
@@ -673,7 +565,7 @@ class StartupTasks:
                 bui.screenmessage(notification_text, color=(0, 1, 0))
 
         if existing_num_of_plugins != new_num_of_plugins:
-            babase.app.config["Community Plugin Manager"]["Existing Number of Plugins"] = new_num_of_plugins
+            _plugman_config()["Existing Number of Plugins"] = new_num_of_plugins
             babase.app.config.commit()
 
     async def execute(self):
@@ -788,15 +680,13 @@ class Category:
         await self.get_plugins()
 
     def save(self):
-        babase.app.config["Community Plugin Manager"]["Custom Sources"].append(self.meta_url)
+        _plugman_config()["Custom Sources"].append(self.meta_url)
         babase.app.config.commit()
 
 
 class CategoryAll(Category):
     def __init__(self, plugins={}):
         super().__init__(meta_url=None)
-        self._name = "All"
-        self._description = "All plugins"
         self._plugins = plugins
 
 
@@ -812,7 +702,6 @@ class PluginLocal:
 
     def cleanup(self):
         self._content = None
-        self._api_version = None
         self._entry_points = []
         self._has_minigames = None
 
@@ -822,22 +711,22 @@ class PluginLocal:
 
     @property
     def is_installed_via_plugin_manager(self):
-        return self.name in babase.app.config["Community Plugin Manager"]["Installed Plugins"]
+        return self.name in _plugman_config()["Installed Plugins"]
 
     def initialize(self):
-        if self.name not in babase.app.config["Community Plugin Manager"]["Installed Plugins"]:
-            babase.app.config["Community Plugin Manager"]["Installed Plugins"][self.name] = {}
+        if self.name not in _plugman_config()["Installed Plugins"]:
+            _plugman_config()["Installed Plugins"][self.name] = {}
         return self
 
     async def uninstall(self):
         if await self.has_minigames():
-            self.unload_minigames()
+            await self.unload_minigames()
         try:
             os.remove(self.install_path)
         except FileNotFoundError:
             pass
         try:
-            del babase.app.config["Community Plugin Manager"]["Installed Plugins"][self.name]
+            del _plugman_config()["Installed Plugins"][self.name]
         except KeyError:
             pass
         else:
@@ -846,8 +735,7 @@ class PluginLocal:
     @property
     def version(self):
         try:
-            version = (babase.app.config["Community Plugin Manager"]
-                       ["Installed Plugins"][self.name]["version"])
+            version = _plugman_config()["Installed Plugins"][self.name]["version"]
         except KeyError:
             version = None
         return version
@@ -856,19 +744,22 @@ class PluginLocal:
         with open(self.install_path, "rb") as fin:
             return fin.read()
 
-    def _set_content(self, content):
-        with open(self.install_path, "wb") as fout:
-            fout.write(content)
+    def _loaded_plugins(self):
+        # A spec's plugin is None until the game has loaded it, which it
+        # doesn't do for a disabled plugin or one that failed to load.
+        for plugin_entry_point, plugin_spec in bui.app.plugins.plugin_specs.items():
+            if (plugin_entry_point.startswith(self._entry_point_initials)
+                    and plugin_spec.plugin is not None):
+                yield plugin_spec.plugin
 
     def has_settings(self):
-        for plugin_entry_point, plugin_spec in bui.app.plugins.plugin_specs.items():
-            if plugin_entry_point.startswith(self._entry_point_initials):
-                return plugin_spec.plugin.has_settings_ui()
+        for plugin in self._loaded_plugins():
+            return plugin.has_settings_ui()
+        return False
 
     def launch_settings(self, source_widget):
-        for plugin_entry_point, plugin_spec in bui.app.plugins.plugin_specs.items():
-            if plugin_entry_point.startswith(self._entry_point_initials):
-                return plugin_spec.plugin.show_settings_ui(source_widget)
+        for plugin in self._loaded_plugins():
+            return plugin.show_settings_ui(source_widget)
 
     async def get_content(self):
         if self._content is None:
@@ -878,18 +769,11 @@ class PluginLocal:
             self._content = await loop.run_in_executor(pool, self._get_content)
         return self._content
 
-    async def get_api_version(self):
-        if self._api_version is None:
-            content = await self.get_content()
-            self._api_version = REGEXP["plugin_api_version"].search(content).group()
-        return self._api_version
-
     async def get_entry_points(self):
         if not self._entry_points:
             content = await self.get_content()
-            groups = REGEXP["plugin_entry_points"].findall(content)
-            # Actual entry points are stored in the last index inside the matching groups.
-            entry_points = tuple(f"{self.name}.{group[-1].decode('utf-8')}" for group in groups)
+            class_names = REGEXP["plugin_entry_points"].findall(content)
+            entry_points = tuple(f"{self.name}.{name.decode('utf-8')}" for name in class_names)
             self._entry_points = entry_points
         return self._entry_points
 
@@ -903,29 +787,31 @@ class PluginLocal:
         entry_points = await self.get_entry_points()
         return len(entry_points) > 0
 
-    def load_minigames(self):
-        scanner = babase._meta.DirectoryScan(paths="")
-        directory, module = self.install_path.rsplit(os.path.sep, 1)
-        scanner._scan_module(
-            pathlib.Path(directory),
-            pathlib.Path(module),
-        )
+    async def get_minigames(self):
+        """The minigame classes this plugin exports, as the engine names them.
+
+        Read from the file's `# ba_meta export bascenev1.GameActivity` tags,
+        the same way get_entry_points() finds plugin classes, so it doesn't
+        depend on the engine's private metadata scanner (whose per-module
+        method changed signature in 1.8.10, build 23098).
+        """
+        content = await self.get_content()
+        return [f"{self.name}.{name.decode('utf-8')}"
+                for name in REGEXP["minigames"].findall(content)]
+
+    async def load_minigames(self):
+        games = await self.get_minigames()
         scanned_results = set(babase.app.meta.scanresults.exports["bascenev1.GameActivity"])
-        for game in scanner.results.exports["bascenev1.GameActivity"]:
+        for game in games:
             if game not in scanned_results:
                 bui.screenmessage(f"{game} minigame loaded")
                 babase.app.meta.scanresults.exports["bascenev1.GameActivity"].append(game)
 
-    def unload_minigames(self):
-        scanner = babase._meta.DirectoryScan(paths="")
-        directory, module = self.install_path.rsplit(os.path.sep, 1)
-        scanner._scan_module(
-            pathlib.Path(directory),
-            pathlib.Path(module),
-        )
+    async def unload_minigames(self):
+        games = await self.get_minigames()
         new_scanned_results_games = []
         for game in babase.app.meta.scanresults.exports["bascenev1.GameActivity"]:
-            if game in scanner.results.exports["bascenev1.GameActivity"]:
+            if game in games:
                 bui.screenmessage(f"{game} minigame unloaded")
             else:
                 new_scanned_results_games.append(game)
@@ -952,7 +838,7 @@ class PluginLocal:
                 self.load_plugin(entry_point)
                 bui.screenmessage(f"{entry_point} loaded")
         if await self.has_minigames():
-            self.load_minigames()
+            await self.load_minigames()
         self.save()
 
     def load_plugin(self, entry_point):
@@ -973,15 +859,7 @@ class PluginLocal:
         self.save()
 
     def set_version(self, version):
-        app = babase.app
-        app.config["Community Plugin Manager"]["Installed Plugins"][self.name]["version"] = version
-        return self
-
-    async def set_content(self, content):
-        if not self._content:
-
-            await loop.run_in_executor(pool, self._set_content, content)
-            self._content = content
+        _plugman_config()["Installed Plugins"][self.name]["version"] = version
         return self
 
     async def set_content_from_network_response(self, request, md5sum=None, retries=3):
@@ -1055,7 +933,7 @@ class PluginVersion:
         else:
             if not suppress_screenmessage:
                 bui.screenmessage(f"{self.plugin.name} installed", color=(0, 1, 0))
-            check = babase.app.config["Community Plugin Manager"]["Settings"]
+            check = _plugman_config()["Settings"]
             if check["Auto Enable Plugins After Installation"]:
                 await local_plugin.enable()
             return True
@@ -1197,6 +1075,28 @@ class Plugin:
                               color=(1, 0, 0))
             bui.getsound('error').play()
 
+    @staticmethod
+    def _released_on_date(info):
+        """A catalog version entry's release date, or datetime.min if unreadable.
+
+        Custom sources aren't stamped by our CI, so don't trust their dates.
+        """
+        try:
+            return datetime.strptime(info["released_on"], "%d-%m-%Y")
+        except (KeyError, TypeError, ValueError):
+            return datetime.min
+
+    def first_released_date(self):
+        dates = [self._released_on_date(info) for info in self.info["versions"].values()]
+        return min((date for date in dates if date != datetime.min), default=datetime.min)
+
+    def last_updated_date(self):
+        # The newest release this game can run, so a plugin doesn't look freshly
+        # updated just because it got a release for another API.
+        versions = list(self.info["versions"].values())
+        runnable = [info for info in versions if _runs_on_this_build(info)]
+        return max(map(self._released_on_date, runnable or versions), default=datetime.min)
+
 
 class PluginManager:
     def __init__(self):
@@ -1305,7 +1205,7 @@ class PluginManager:
             category = Category(meta_url)
             request = category.fetch_metadata()
             requests.append(request)
-        for source in babase.app.config["Community Plugin Manager"]["Custom Sources"]:
+        for source in _plugman_config()["Custom Sources"]:
             source_splits = source.split("@", maxsplit=1)
             if len(source_splits) == 1:
                 # Fallack to `main` if `@branchname` isn't specified in an external source URI.
@@ -1361,13 +1261,13 @@ class PluginManager:
         ahead of the index is never "updated" backwards.
         """
         index = await self.get_index()
-        current = _version_key(PLUGIN_MANAGER_VERSION)
+        current = self._version_key(PLUGIN_MANAGER_VERSION)
         for version, info in index["versions"].items():
             if not _runs_on_this_build(info):
                 # Another API, or built for a newer game than this one; fall
                 # back to the newest version below it that this build can run.
                 continue
-            target = _version_key(version)
+            target = self._version_key(version)
             if current is None or target is None or target <= current:
                 return None
             # Always fetch at the release's own commit, never the branch:
@@ -1396,7 +1296,7 @@ class PluginManager:
                 raise MD5CheckSumFailed("MD5 checksum failed during plugin manager update.")
         except (MD5CheckSumFailed, urllib.error.URLError):
             logger.warning("Self-update to v%s failed.", to_version, exc_info=True)
-            _record_update_failure(to_version)
+            self._record_update_failure(to_version)
             raise
         with open(self.module_path, "wb") as fout:
             fout.write(content)
@@ -1405,27 +1305,47 @@ class PluginManager:
         _set_update_failures(0)
         return to_version_info
 
-    async def soft_refresh(self):
-        pass
+    @staticmethod
+    def _version_key(version):
+        """A version string as a comparable tuple, or None if it isn't x.y.z.
+
+        CI parses versions the same way (test/auto_apply_version_metadata.py's
+        get_comparable_version_tuple_from_string); this file can't import it.
+        """
+        try:
+            return tuple(int(part) for part in version.split("."))
+        except (AttributeError, ValueError):
+            return None
+
+    @staticmethod
+    def _record_update_failure(to_version):
+        failures = _plugman_config()[UPDATE_FAILURES_CONFIG_KEY] + 1
+        _set_update_failures(failures)
+        # Once, rather than every launch from here on; a successful update
+        # (or catching up some other way) resets the count.
+        if failures == UPDATE_FAILURES_BEFORE_NOTICE:
+            bui.screenmessage(
+                f"Plugin Manager couldn't update itself to v{to_version} "
+                f"({failures} tries). Reinstall it from {REPOSITORY_URL}/releases/latest",
+                color=(1, 0.5, 0),
+            )
 
 
 class ChangelogWindow(popup.PopupWindow):
     def __init__(self, origin_widget):
         self.scale_origin = origin_widget.get_screen_space_center()
-        s = 1.65 if _uiscale() is babase.UIScale.SMALL else 1.39 if _uiscale() is babase.UIScale.MEDIUM else 1.67
+        s = _by_scale(1.65, 1.39, 1.67)
         width = 400 * s
         height = width * 0.6
         color = (1, 1, 1)
         text_scale = 0.7 * s
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
 
         self._root_widget = bui.containerwidget(
             size=(width, height),
             on_outside_click_call=self._back,
             transition=transition,
-            scale=(1.5 if _uiscale() is babase.UIScale.SMALL else 1.5 if _uiscale()
-                   is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(1.5, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
 
@@ -1508,7 +1428,7 @@ class ChangelogWindow(popup.PopupWindow):
         if h_align == 'left':
             # Leave headroom below `maxwidth` so no line ends up shrunk
             # (and thus smaller than its neighbours) by a rounding hair.
-            logs = _wrap_markdown_bullets(logs, text_width * 0.95, body_scale)
+            logs = self._wrap_markdown_bullets(logs, text_width * 0.95, body_scale)
 
         content_height = max(scroll_height, line_height * len(logs) + 20)
         content = bui.containerwidget(
@@ -1539,25 +1459,59 @@ class ChangelogWindow(popup.PopupWindow):
         _remove_popup(self)
         bui.containerwidget(edit=self._root_widget, transition='out_scale')
 
+    @staticmethod
+    def _wrap_markdown_bullets(source_lines, max_width, scale):
+        """Reflow markdown bullets so every rendered line fits `max_width`.
+
+        CHANGELOG.md hard-wraps its bullets across several source lines, so the
+        lines are first stitched back into whole bullets and then re-wrapped to
+        the width we actually have. Drawing the source lines as-is left each one
+        a different length, and since a text widget shrinks itself to its own
+        maxwidth, long lines rendered visibly smaller than short ones.
+        """
+        bullets = []
+        for line in source_lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith(("-", "*")) or not bullets:
+                bullets.append(stripped.lstrip("-*").strip())
+            else:
+                # A continuation of the bullet above it.
+                bullets[-1] += " " + stripped
+
+        lines = []
+        for bullet in bullets:
+            prefix, current = "- ", ""
+            for word in bullet.split():
+                candidate = f"{current} {word}" if current else word
+                width = bui.get_string_width(prefix + candidate, suppress_warning=True)
+                if current and width * scale > max_width:
+                    lines.append(prefix + current)
+                    # Indent wrapped remainders under the bullet's text.
+                    prefix, current = "   ", word
+                else:
+                    current = candidate
+            lines.append(prefix + current)
+        return lines
+
 
 class AuthorsWindow(popup.PopupWindow):
     def __init__(self, authors_info, origin_widget):
         self.authors_info = authors_info
         self.scale_origin = origin_widget.get_screen_space_center()
-        s = 1.25 if _uiscale() is babase.UIScale.SMALL else 1.39 if _uiscale() is babase.UIScale.MEDIUM else 1.67
+        s = _by_scale(1.25, 1.39, 1.67)
         width = 400 * s
         height = width * 0.8
         color = (1, 1, 1)
         text_scale = 0.7 * s
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
 
         self._root_widget = bui.containerwidget(
             size=(width, height),
             on_outside_click_call=self._back,
             transition=transition,
-            scale=(1.5 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(1.5, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
 
@@ -1676,7 +1630,7 @@ class PluginWindow(popup.PopupWindow):
     async def draw_ui(self):
         bui.getsound('swish').play()
         b_text_color = (0.75, 0.7, 0.8)
-        s = 1.25 if _uiscale() is babase.UIScale.SMALL else 1.39 if babase.UIScale.MEDIUM else 1.67
+        s = _by_scale(1.25, 1.39, 1.39)
         width = 450 * s
         height = 120 + 100 * s
         color = (1, 1, 1)
@@ -1686,8 +1640,7 @@ class PluginWindow(popup.PopupWindow):
             size=(width, height),
             on_outside_click_call=self._cancel,
             transition=self.transition,
-            scale=(2.1 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(2.1, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
 
@@ -2145,9 +2098,16 @@ class PluginWindow(popup.PopupWindow):
 
     @staticmethod
     def button(fn):
+        async def run_button_callback(self):
+            # The callback is a plain function (the default is a no-op
+            # lambda) or one that returns a coroutine.
+            result = self.button_callback()
+            if inspect.isawaitable(result):
+                await result
+
         async def asyncio_handler(fn, self, *args, **kwargs):
             await fn(self, *args, **kwargs)
-            await self.button_callback()
+            await run_button_callback(self)
 
         def wrapper(self, *args, **kwargs):
             self._ok()
@@ -2156,7 +2116,7 @@ class PluginWindow(popup.PopupWindow):
                 loop.create_task(asyncio_handler(fn, self, *args, **kwargs))
             else:
                 fn(self, *args, **kwargs)
-                loop.create_task(self.button_callback())
+                loop.create_task(run_button_callback(self))
 
         return wrapper
 
@@ -2465,14 +2425,12 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
         self.scale_origin = origin_widget.get_screen_space_center()
 
         b_textcolor = (0.75, 0.7, 0.8)
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
         self._root_widget = bui.containerwidget(
             size=(400, 340),
             on_outside_click_call=self._ok,
             transition=transition,
-            scale=(2.1 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(2.1, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin,
             on_cancel_call=self._ok
         )
@@ -2491,12 +2449,9 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             maxwidth=270,
         )
 
-        scroll_size_x = (290 if _uiscale() is babase.UIScale.SMALL else
-                         300 if _uiscale() is babase.UIScale.MEDIUM else 290)
-        scroll_size_y = (170 if _uiscale() is babase.UIScale.SMALL else
-                         185 if _uiscale() is babase.UIScale.MEDIUM else 180)
-        scroll_pos_x = (55 if _uiscale() is babase.UIScale.SMALL else
-                        40 if _uiscale() is babase.UIScale.MEDIUM else 60)
+        scroll_size_x = _by_scale(290, 300, 290)
+        scroll_size_y = _by_scale(170, 185, 180)
+        scroll_pos_x = _by_scale(55, 40, 60)
         scroll_pos_y = 105
 
         self._scrollwidget = bui.scrollwidget(
@@ -2534,9 +2489,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             draw_controller=delete_source_button
         )
 
-        warning_pos_x = (43 if _uiscale() is babase.UIScale.SMALL else
-                         35 if _uiscale() is babase.UIScale.MEDIUM else
-                         48)
+        warning_pos_x = _by_scale(43, 35, 48)
         bui.textwidget(
             parent=self._root_widget,
             position=(warning_pos_x, 74),
@@ -2582,7 +2535,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             plugin.delete()
 
         color = (1, 1, 1)
-        for custom_source in babase.app.config["Community Plugin Manager"]["Custom Sources"]:
+        for custom_source in _plugman_config()["Custom Sources"]:
             bui.textwidget(
                 parent=self._columnwidget,
                 selectable=True,
@@ -2619,11 +2572,11 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             bui.screenmessage(str(e), color=(1, 0, 0))
             bui.getsound('error').play()
             return
-        if source in babase.app.config["Community Plugin Manager"]["Custom Sources"]:
+        if source in _plugman_config()["Custom Sources"]:
             bui.screenmessage("Plugin source already exists")
             bui.getsound('error').play()
             return
-        babase.app.config["Community Plugin Manager"]["Custom Sources"].append(source)
+        _plugman_config()["Custom Sources"].append(source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source added; Refresh plugin list to see changes",
                           color=(0, 1, 0))
@@ -2633,7 +2586,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
     def delete_selected_source(self):
         if self.selected_source is None:
             return
-        babase.app.config["Community Plugin Manager"]["Custom Sources"].remove(self.selected_source)
+        _plugman_config()["Custom Sources"].remove(self.selected_source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source deleted; Refresh plugin list to see changes",
                           color=(0.9, 1, 0))
@@ -2819,36 +2772,26 @@ class PluginManagerWindow(bui.MainWindow):
 
         loop.create_task(self.draw_index())
 
-        self._width = (700 if _uiscale() is babase.UIScale.SMALL
-                       else 550 if _uiscale() is babase.UIScale.MEDIUM
-                       else 570)
-        self._height = (500 if _uiscale() is babase.UIScale.SMALL
-                        else 422 if _uiscale() is babase.UIScale.MEDIUM
-                        else 500)
+        self._width = _by_scale(700, 550, 570)
+        self._height = _by_scale(500, 422, 500)
         top_extra = 20 if _uiscale() is babase.UIScale.SMALL else 0
 
         if origin_widget:
-            self._transition_out = "out_scale"
-            self._scale_origin = origin_widget.get_screen_space_center()
             transition = "in_scale"
 
         super().__init__(
             root_widget=bui.containerwidget(
                 size=(self._width, self._height + top_extra),
                 toolbar_visibility="menu_minimal",
-                scale=(1.9 if _uiscale() is babase.UIScale.SMALL
-                       else 1.5 if _uiscale() is babase.UIScale.MEDIUM
-                       else 1.0),
+                scale=_by_scale(1.9, 1.5, 1.0),
                 stack_offset=(0, -25) if _uiscale() is babase.UIScale.SMALL else (0, 0)
             ),
             transition=transition,
             origin_widget=origin_widget,
         )
 
-        back_pos_x = 5 + (37 if _uiscale() is babase.UIScale.SMALL else
-                          27 if _uiscale() is babase.UIScale.MEDIUM else 68)
-        back_pos_y = self._height - (95 if _uiscale() is babase.UIScale.SMALL else
-                                     65 if _uiscale() is babase.UIScale.MEDIUM else 50)
+        back_pos_x = 5 + _by_scale(37, 27, 68)
+        back_pos_y = self._height - _by_scale(95, 65, 50)
 
         if _uiscale() is bui.UIScale.SMALL:
             self._back_button = None
@@ -2868,8 +2811,7 @@ class PluginManagerWindow(bui.MainWindow):
 
             bui.containerwidget(edit=self._root_widget, cancel_button=back_button)
 
-        title_pos = self._height - (83 if _uiscale() is babase.UIScale.SMALL else
-                                    50 if _uiscale() is babase.UIScale.MEDIUM else 50)
+        title_pos = self._height - _by_scale(83, 50, 50)
         bui.textwidget(
             parent=self._root_widget,
             position=(-10, title_pos),
@@ -2882,8 +2824,7 @@ class PluginManagerWindow(bui.MainWindow):
             maxwidth=270,
         )
 
-        loading_pos_y = self._height - (275 if _uiscale() is babase.UIScale.SMALL else
-                                        235 if _uiscale() is babase.UIScale.MEDIUM else 270)
+        loading_pos_y = self._height - _by_scale(275, 235, 270)
 
         self._plugin_manager_status_text = bui.textwidget(
             parent=self._root_widget,
@@ -2968,14 +2909,10 @@ class PluginManagerWindow(bui.MainWindow):
             await self.select_category("All")
 
     def draw_plugins_scroll_bar(self):
-        scroll_size_x = self.scrollx = (515 if _uiscale() is babase.UIScale.SMALL else
-                                        430 if _uiscale() is babase.UIScale.MEDIUM else 420)
-        scroll_size_y = (245 if _uiscale() is babase.UIScale.SMALL else
-                         265 if _uiscale() is babase.UIScale.MEDIUM else 335)
-        scroll_pos_x = (70 if _uiscale() is babase.UIScale.SMALL else
-                        50 if _uiscale() is babase.UIScale.MEDIUM else 70)
-        scroll_pos_y = (100 if _uiscale() is babase.UIScale.SMALL else
-                        35 if _uiscale() is babase.UIScale.MEDIUM else 40)
+        scroll_size_x = self.scrollx = _by_scale(515, 430, 420)
+        scroll_size_y = _by_scale(245, 265, 335)
+        scroll_pos_x = _by_scale(70, 50, 70)
+        scroll_pos_y = _by_scale(100, 35, 40)
         self._scrollwidget = sw = bui.scrollwidget(
             parent=self._root_widget,
             size=(scroll_size_x, scroll_size_y),
@@ -2998,10 +2935,8 @@ class PluginManagerWindow(bui.MainWindow):
 
     def draw_filter_button(self, category):
         """One button that sums up the current view and opens PluginFilterWindow."""
-        pos_x = (393 if _uiscale() is babase.UIScale.SMALL else
-                 293 if _uiscale() is babase.UIScale.MEDIUM else 323)
-        pos_y = self._height - (141 if _uiscale() is babase.UIScale.SMALL else
-                                110 if _uiscale() is babase.UIScale.MEDIUM else 110)
+        pos_x = _by_scale(393, 293, 323)
+        pos_y = self._height - _by_scale(141, 110, 110)
         label = f"{category} | {SORT_OPTIONS[self.selected_sort][1]}"
         if self.show_incompatible:
             label += " | +Incompatible"
@@ -3031,22 +2966,16 @@ class PluginManagerWindow(bui.MainWindow):
             ) if b.exists() else None
 
     def draw_search_bar(self):
-        search_bar_pos_x = (85 if _uiscale() is babase.UIScale.SMALL else
-                            68 if _uiscale() is babase.UIScale.MEDIUM else 75)
+        search_bar_pos_x = _by_scale(85, 68, 75)
         search_bar_pos_y = self._height - (
-            145 if _uiscale() is babase.UIScale.SMALL else
-            110 if _uiscale() is babase.UIScale.MEDIUM else 116)
+            _by_scale(145, 110, 116))
 
-        search_bar_size_x = (320 if _uiscale() is babase.UIScale.SMALL else
-                             230 if _uiscale() is babase.UIScale.MEDIUM else 260)
+        search_bar_size_x = _by_scale(320, 230, 260)
         search_bar_size_y = (
-            35 if _uiscale() is babase.UIScale.SMALL else
-            35 if _uiscale() is babase.UIScale.MEDIUM else 45)
+            _by_scale(35, 35, 45))
 
-        filter_txt_pos_x = (60 if _uiscale() is babase.UIScale.SMALL else
-                            40 if _uiscale() is babase.UIScale.MEDIUM else 50)
-        filter_txt_pos_y = search_bar_pos_y + (3 if _uiscale() is babase.UIScale.SMALL else
-                                               4 if _uiscale() is babase.UIScale.MEDIUM else 8)
+        filter_txt_pos_x = _by_scale(60, 40, 50)
+        filter_txt_pos_y = search_bar_pos_y + _by_scale(3, 4, 8)
 
         bui.textwidget(parent=self._root_widget,
                        text="Filter",
@@ -3058,9 +2987,7 @@ class PluginManagerWindow(bui.MainWindow):
                        scale=0.5)
 
         filter_txt = babase.Lstr(resource='filterText')
-        search_bar_maxwidth = search_bar_size_x - (95 if _uiscale() is babase.UIScale.SMALL else
-                                                   77 if _uiscale() is babase.UIScale.MEDIUM else
-                                                   85)
+        search_bar_maxwidth = search_bar_size_x - _by_scale(95, 77, 85)
         self._filter_widget = bui.textwidget(
             parent=self._root_widget,
             text="",
@@ -3094,10 +3021,8 @@ class PluginManagerWindow(bui.MainWindow):
                 pass
 
     def draw_settings_icon(self):
-        settings_pos_x = (610 if _uiscale() is babase.UIScale.SMALL else
-                          500 if _uiscale() is babase.UIScale.MEDIUM else 510)
-        settings_pos_y = (130 if _uiscale() is babase.UIScale.SMALL else
-                          60 if _uiscale() is babase.UIScale.MEDIUM else 70)
+        settings_pos_x = _by_scale(610, 500, 510)
+        settings_pos_y = _by_scale(130, 60, 70)
         controller_button = bui.buttonwidget(
             parent=self._root_widget,
             position=(settings_pos_x, settings_pos_y),
@@ -3125,10 +3050,8 @@ class PluginManagerWindow(bui.MainWindow):
         )
 
     def draw_refresh_icon(self):
-        refresh_pos_x = (610 if _uiscale() is babase.UIScale.SMALL else
-                         500 if _uiscale() is babase.UIScale.MEDIUM else 510)
-        refresh_pos_y = (180 if _uiscale() is babase.UIScale.SMALL else
-                         108 if _uiscale() is babase.UIScale.MEDIUM else 120)
+        refresh_pos_x = _by_scale(610, 500, 510)
+        refresh_pos_y = _by_scale(180, 108, 120)
 
         controller_button = bui.buttonwidget(
             parent=self._root_widget,
@@ -3213,7 +3136,7 @@ class PluginManagerWindow(bui.MainWindow):
             plugins = category_plugins
 
         # Returns a new list, leaving the category's own one in its original order.
-        plugins = _sort_plugins(plugins, self.selected_sort)
+        plugins = self._sort_plugins(plugins, self.selected_sort)
 
         if plugins == self._last_filter_plugins and not refresh:
             # Plugins names to draw on UI are already drawn.
@@ -3369,21 +3292,28 @@ class PluginManagerWindow(bui.MainWindow):
                 pass
             await self.select_category(self.selected_category)
 
-    def soft_refresh(self):
-        pass
+    @staticmethod
+    def _sort_plugins(plugins, sort):
+        plugins = sorted(plugins, key=lambda plugin: plugin.name, reverse=(sort == "name_desc"))
+        # sort() is stable, so plugins released on the same day stay A - Z.
+        if sort == "recently_added":
+            plugins.sort(key=Plugin.first_released_date, reverse=True)
+        elif sort == "recently_updated":
+            plugins.sort(key=Plugin.last_updated_date, reverse=True)
+        return plugins
 
 
 class PluginManagerSettingsWindow(popup.PopupWindow):
     def __init__(self, plugin_manager, origin_widget):
         self._plugin_manager = plugin_manager
         self.scale_origin = origin_widget.get_screen_space_center()
-        self.settings = babase.app.config["Community Plugin Manager"]["Settings"].copy()
+        self.settings = _plugman_config()["Settings"].copy()
         self._update_button = None
         loop.create_task(self.draw_ui())
 
     async def draw_ui(self):
         b_text_color = (0.8, 0.8, 0.85)
-        s = 1.25 if _uiscale() is babase.UIScale.SMALL else 1.27 if _uiscale() is babase.UIScale.MEDIUM else 1.3
+        s = _by_scale(1.25, 1.27, 1.3)
         width = 380 * s
         height = 150 + 150 * s
         # A band above the button row for the title, so the centred Custom
@@ -3398,7 +3328,6 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         discord_bg_color = (0.525, 0.595, 1.458)
         github_bg_color = (0.23, 0.23, 0.23)
         text_scale = 0.7 * s
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
         button_size = (32 * s, 32 * s)
         # index = await self._plugin_manager.get_index()
@@ -3406,8 +3335,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             size=(width, height + title_band),
             on_outside_click_call=self._ok,
             transition=transition,
-            scale=(2.1 if _uiscale() is babase.UIScale.SMALL else 1.5
-                   if _uiscale() is babase.UIScale.MEDIUM else 1.0),
+            scale=_by_scale(2.1, 1.5, 1.0),
             scale_origin_stack_offset=self.scale_origin
         )
         _add_popup(self)
@@ -3655,7 +3583,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
 
     def toggle_setting(self, setting, set_value):
         self.settings[setting] = set_value
-        check = self.settings == babase.app.config["Community Plugin Manager"]["Settings"]
+        check = self.settings == _plugman_config()["Settings"]
         bui.buttonwidget(
             edit=self._save_button,
             scale=0 if check else 1,
@@ -3688,7 +3616,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                        right_widget=self._changelog_button)
 
     def save_settings_button(self):
-        babase.app.config["Community Plugin Manager"]["Settings"] = self.settings.copy()
+        _plugman_config()["Settings"] = self.settings.copy()
         babase.app.config.commit()
         self._ok()
         bui.getsound('gunCocking').play()
@@ -4044,71 +3972,6 @@ elif AllSettingsWindow is not None:
                 logger.exception('Error restoring state for %s.', self)
 
 
-def _settings_window_layout(cls):
-    # WIDER keeps WIDE's height but follows the screen's width at
-    # medium/large scale; at small scale it's identical to WIDE.
-    return dui2.WindowLayout.WIDER
-
-
-def _settings_width_fraction(stock):
-    """WIDER_SCREEN_WIDTH_FRACTION giving the settings window just the width
-    its button row needs (never more than the stock fraction)."""
-    uiscale = bui.app.ui_v1.uiscale
-    if uiscale is babase.UIScale.SMALL:
-        # WIDER ignores the fraction there; windows fill the screen.
-        return stock
-    layout = dui2.WindowLayout.WIDER
-    # Inverse of layout_geometry()'s WIDER width (fraction * screen width /
-    # root scale) and of window framing's page width (width - side insets
-    # + scroll overhang).
-    needed = (_SETTINGS_ROW_WIDTH + docui_layout.window_insets(layout)[0]
-              - docui_layout.window_scroll_overhang(layout))
-    screen_width = bui.get_virtual_screen_size()[0]
-    return min(stock, needed * docui_layout.root_scale(uiscale) / screen_width)
-
-
-def _wrap_window_init(func):
-    # WIDER windows take 85% of the screen width, far more than the
-    # settings row needs at large scale. layout_geometry() reads that
-    # fraction from its module on every call, so lower it while the
-    # settings window is built. That's done here rather than in
-    # create_window because back navigation and resizes rebuild windows
-    # straight through __init__.
-    def wrapper(self, controller, *args, **kwargs):
-        if not isinstance(controller, PlugmanSettingsController):
-            return func(self, controller, *args, **kwargs)
-        stock = docui_layout.WIDER_SCREEN_WIDTH_FRACTION
-        try:
-            fraction = _settings_width_fraction(stock)
-        except Exception:
-            # The engine reshuffled its layout helpers; a too-wide
-            # window beats no settings window.
-            logger.exception("Couldn't size the settings window; using the stock width.")
-            fraction = stock
-        docui_layout.WIDER_SCREEN_WIDTH_FRACTION = fraction
-        try:
-            return func(self, controller, *args, **kwargs)
-        finally:
-            docui_layout.WIDER_SCREEN_WIDTH_FRACTION = stock
-    return wrapper
-
-
-def _install_settings_patches():
-    if settingsdocui is None:
-        if AllSettingsWindow is None:
-            logger.warning("No settings window this build supports;"
-                           " the Plugin Manager button won't appear in settings.")
-            return
-        from bauiv1lib.settings import allsettings
-        allsettings.AllSettingsWindow = NewAllSettingsWindow
-        return
-    # The game imports AllSettingsController by name when the settings
-    # button is pressed, so rebinding it here is enough.
-    settingsdocui.AllSettingsController = PlugmanSettingsController
-    settingsdocui.SettingsRoute.get_window_layout = classmethod(_settings_window_layout)
-    docui_window.DocUIWindow.__init__ = _wrap_window_init(docui_window.DocUIWindow.__init__)
-
-
 # ba_meta export babase.Plugin
 class EntryPoint(babase.Plugin):
     def on_app_running(self) -> None:
@@ -4123,10 +3986,91 @@ class EntryPoint(babase.Plugin):
         # Then the optional pieces, each on its own so one breaking (an
         # engine change, say) costs only that piece.
         try:
-            babase.app.add_shutdown_task(_shutdown_network_pool())
+            babase.app.add_shutdown_task(self._shutdown_network_pool())
         except Exception:
             logger.exception("Failed to register the network pool shutdown.")
         try:
-            _install_settings_patches()
+            self._install_settings_patches()
         except Exception:
             logger.exception("Failed to patch the settings window.")
+
+    @staticmethod
+    async def _shutdown_network_pool() -> None:
+        """Drain _network_pool's workers so none outlive app shutdown.
+
+        ThreadPoolExecutor.shutdown(wait=True) blocks, so it's run on a
+        throwaway thread and awaited from here rather than blocking the
+        event loop (other shutdown tasks run concurrently with this one).
+        In-flight requests are bounded by NETWORK_REQUEST_TIMEOUT, so this
+        settles quickly.
+        """
+        done = asyncio.Event()
+
+        def _join() -> None:
+            _network_pool.shutdown(wait=True, cancel_futures=True)
+            loop.call_soon_threadsafe(done.set)
+
+        threading.Thread(target=_join, daemon=True).start()
+        await done.wait()
+
+    @staticmethod
+    def _install_settings_patches():
+        def _settings_window_layout(cls):
+            # WIDER keeps WIDE's height but follows the screen's width at
+            # medium/large scale; at small scale it's identical to WIDE.
+            return dui2.WindowLayout.WIDER
+
+        def _settings_width_fraction(stock):
+            """WIDER_SCREEN_WIDTH_FRACTION giving the settings window just the width
+            its button row needs (never more than the stock fraction)."""
+            uiscale = bui.app.ui_v1.uiscale
+            if uiscale is babase.UIScale.SMALL:
+                # WIDER ignores the fraction there; windows fill the screen.
+                return stock
+            layout = dui2.WindowLayout.WIDER
+            # Inverse of layout_geometry()'s WIDER width (fraction * screen width /
+            # root scale) and of window framing's page width (width - side insets
+            # + scroll overhang).
+            needed = (_SETTINGS_ROW_WIDTH + docui_layout.window_insets(layout)[0]
+                      - docui_layout.window_scroll_overhang(layout))
+            screen_width = bui.get_virtual_screen_size()[0]
+            return min(stock, needed * docui_layout.root_scale(uiscale) / screen_width)
+
+        def _wrap_window_init(func):
+            # WIDER windows take 85% of the screen width, far more than the
+            # settings row needs at large scale. layout_geometry() reads that
+            # fraction from its module on every call, so lower it while the
+            # settings window is built. That's done here rather than in
+            # create_window because back navigation and resizes rebuild windows
+            # straight through __init__.
+            def wrapper(self, controller, *args, **kwargs):
+                if not isinstance(controller, PlugmanSettingsController):
+                    return func(self, controller, *args, **kwargs)
+                stock = docui_layout.WIDER_SCREEN_WIDTH_FRACTION
+                try:
+                    fraction = _settings_width_fraction(stock)
+                except Exception:
+                    # The engine reshuffled its layout helpers; a too-wide
+                    # window beats no settings window.
+                    logger.exception("Couldn't size the settings window; using the stock width.")
+                    fraction = stock
+                docui_layout.WIDER_SCREEN_WIDTH_FRACTION = fraction
+                try:
+                    return func(self, controller, *args, **kwargs)
+                finally:
+                    docui_layout.WIDER_SCREEN_WIDTH_FRACTION = stock
+            return wrapper
+
+        if settingsdocui is None:
+            if AllSettingsWindow is None:
+                logger.warning("No settings window this build supports;"
+                               " the Plugin Manager button won't appear in settings.")
+                return
+            from bauiv1lib.settings import allsettings
+            allsettings.AllSettingsWindow = NewAllSettingsWindow
+            return
+        # The game imports AllSettingsController by name when the settings
+        # button is pressed, so rebinding it here is enough.
+        settingsdocui.AllSettingsController = PlugmanSettingsController
+        settingsdocui.SettingsRoute.get_window_layout = classmethod(_settings_window_layout)
+        docui_window.DocUIWindow.__init__ = _wrap_window_init(docui_window.DocUIWindow.__init__)
