@@ -21,7 +21,7 @@ plugman = dict(
     description="Dynamic lighting in co-op games (adjustable using \"ml\" chat command)",
     external_url="",
     authors=[
-        {"name": "LoupGarou", "email": "LoupGarou5418@outlook.com", "discord": "loupgarou_", "github": ""},
+        {"name": "LoupGarou", "email": "LoupGarou5418@outlook.com", "discord": "loupgarou_", "github": "Loup-Garou911XD"},
     ],
     version="1.3.2",
 )
