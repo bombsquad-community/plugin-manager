@@ -56,7 +56,7 @@ plugman = dict(
     description="Advanced your party window with lots of feature",
     external_url="https://www.youtube.com/watch?v=QrES1jQGXF0",
     authors=[
-        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": ""},
+        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": "imayushsaini"},
     ],
     version="2.1.8",
 )
