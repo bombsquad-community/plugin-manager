@@ -69,6 +69,16 @@ from ast import (
     Name
 )
 
+plugman = dict(
+    plugin_name="plugtools",
+    description="Live Plugin Action. Beta. Adds a dev console tab for plugin management. For full features, read the first lines in the py file, or look in the source.",
+    external_url="https://brobordd.github.io/byBordd",
+    authors=[
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": ""},
+    ],
+    version="1.5.1",
+)
+
 
 class PlugTools(TAB):
     KEY = 'PT_BY'
@@ -98,12 +108,12 @@ class PlugTools(TAB):
                     continue
                 p = app.plugins
                 if getattr(sp, 'enabled', False):
-                    o = s.sp.plugin
+                    o = sp.plugin
                     if o in p.active_plugins:
                         p.active_plugins.remove(o)
                     if o in p.plugin_specs:
                         p.plugin_specs.pop(o)
-                    del s.sp.plugin, o
+                    del sp.plugin, o
                     collect()
                     try:
                         reload(modules[NAM(_, 0)])
