@@ -195,7 +195,6 @@ def _by_scale(a, b, c):
 
 
 REGEXP = {
-    "plugin_api_version": re.compile(b"(?<=ba_meta require api )(.*)"),
     "plugin_entry_points": _ba_meta_export_regexp(("plugin", "babase.Plugin")),
     "minigames": _ba_meta_export_regexp(("bascenev1.GameActivity",)),
 }
@@ -679,8 +678,6 @@ class Category:
 class CategoryAll(Category):
     def __init__(self, plugins={}):
         super().__init__(meta_url=None)
-        self._name = "All"
-        self._description = "All plugins"
         self._plugins = plugins
 
 
@@ -696,7 +693,6 @@ class PluginLocal:
 
     def cleanup(self):
         self._content = None
-        self._api_version = None
         self._entry_points = []
         self._has_minigames = None
 
@@ -740,10 +736,6 @@ class PluginLocal:
         with open(self.install_path, "rb") as fin:
             return fin.read()
 
-    def _set_content(self, content):
-        with open(self.install_path, "wb") as fout:
-            fout.write(content)
-
     def _loaded_plugins(self):
         # A spec's plugin is None until the game has loaded it, which it
         # doesn't do for a disabled plugin or one that failed to load.
@@ -768,12 +760,6 @@ class PluginLocal:
 
             self._content = await loop.run_in_executor(pool, self._get_content)
         return self._content
-
-    async def get_api_version(self):
-        if self._api_version is None:
-            content = await self.get_content()
-            self._api_version = REGEXP["plugin_api_version"].search(content).group()
-        return self._api_version
 
     async def get_entry_points(self):
         if not self._entry_points:
@@ -867,13 +853,6 @@ class PluginLocal:
     def set_version(self, version):
         app = babase.app
         app.config["Community Plugin Manager"]["Installed Plugins"][self.name]["version"] = version
-        return self
-
-    async def set_content(self, content):
-        if not self._content:
-
-            await loop.run_in_executor(pool, self._set_content, content)
-            self._content = content
         return self
 
     async def set_content_from_network_response(self, request, md5sum=None, retries=3):
@@ -1319,9 +1298,6 @@ class PluginManager:
         _set_update_failures(0)
         return to_version_info
 
-    async def soft_refresh(self):
-        pass
-
     @staticmethod
     def _version_key(version):
         """A version string as a comparable tuple, or None if it isn't x.y.z.
@@ -1356,7 +1332,6 @@ class ChangelogWindow(popup.PopupWindow):
         height = width * 0.6
         color = (1, 1, 1)
         text_scale = 0.7 * s
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
 
         self._root_widget = bui.containerwidget(
@@ -1524,7 +1499,6 @@ class AuthorsWindow(popup.PopupWindow):
         height = width * 0.8
         color = (1, 1, 1)
         text_scale = 0.7 * s
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
 
         self._root_widget = bui.containerwidget(
@@ -2447,7 +2421,6 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
         self.scale_origin = origin_widget.get_screen_space_center()
 
         b_textcolor = (0.75, 0.7, 0.8)
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
         self._root_widget = bui.containerwidget(
             size=(400, 340),
@@ -2810,8 +2783,6 @@ class PluginManagerWindow(bui.MainWindow):
         top_extra = 20 if _uiscale() is babase.UIScale.SMALL else 0
 
         if origin_widget:
-            self._transition_out = "out_scale"
-            self._scale_origin = origin_widget.get_screen_space_center()
             transition = "in_scale"
 
         super().__init__(
@@ -3351,9 +3322,6 @@ class PluginManagerWindow(bui.MainWindow):
                 pass
             await self.select_category(self.selected_category)
 
-    def soft_refresh(self):
-        pass
-
     @staticmethod
     def _sort_plugins(plugins, sort):
         plugins = sorted(plugins, key=lambda plugin: plugin.name, reverse=(sort == "name_desc"))
@@ -3390,7 +3358,6 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         discord_bg_color = (0.525, 0.595, 1.458)
         github_bg_color = (0.23, 0.23, 0.23)
         text_scale = 0.7 * s
-        self._transition_out = 'out_scale'
         transition = 'in_scale'
         button_size = (32 * s, 32 * s)
         # index = await self._plugin_manager.get_index()
