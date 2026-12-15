@@ -39,7 +39,7 @@ plugman = dict(
     external_url="",
     authors=[
         {"name": "Rikko", "email": "rikkolovescats@proton.me",
-            "discord": "rikkolovescats", "github": ""},
+            "discord": "rikkolovescats", "github": "rikkolovescats"},
     ],
     version="3.0.1",
 )
