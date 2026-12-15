@@ -1223,17 +1223,11 @@
           "name": "Mr.Smoothy",
           "email": "",
           "discord": "mr.smoothy",
-          "github": ""
+          "github": "imayushsaini"
         }
       ],
       "versions": {
-        "1.1.2": {
-          "api_version": 9,
-          "min_engine_build": 0,
-          "commit_sha": "8a0feeb9",
-          "released_on": "15-12-2026",
-          "md5sum": "7485dc0a49604dd757768069d997f8ee"
-        },
+        "1.1.2": null,
         "1.1.1": {
           "api_version": 9,
           "commit_sha": "e604a3c",
