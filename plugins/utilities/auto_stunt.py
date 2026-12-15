@@ -11,6 +11,7 @@ import bauiv1 as bui
 import bascenev1 as bs
 import _babase
 import bascenev1lib
+import bascenev1lib.actor.playerspaz
 from bascenev1lib.actor.image import Image
 from bascenev1lib.actor import spaz
 from bascenev1lib.gameutils import SharedObjects
@@ -22,6 +23,16 @@ import json
 import os
 
 from typing import Optional
+
+plugman = dict(
+    plugin_name="auto_stunt",
+    description="auto stunts, learn stunts, mirror your player, bro elimination mini game",
+    external_url="https://www.youtube.com/watch?v=DXZeWrTCZlI",
+    authors=[
+        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": ""},
+    ],
+    version="1.1.2",
+)
 
 CONTROLS_CENTER = (0, 0)
 CONTROLS_SCALE = 1
