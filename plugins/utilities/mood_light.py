@@ -16,6 +16,16 @@ from bauiv1lib.mainmenu import MainMenuWindow
 from bauiv1lib.party import PartyWindow
 from bascenev1lib.gameutils import SharedObjects
 
+plugman = dict(
+    plugin_name="mood_light",
+    description="Dynamic lighting in co-op games (adjustable using \"ml\" chat command)",
+    external_url="",
+    authors=[
+        {"name": "LoupGarou", "email": "LoupGarou5418@outlook.com", "discord": "loupgarou_", "github": ""},
+    ],
+    version="1.3.2",
+)
+
 """mood light plugin by ʟօʊքɢǟʀօʊ
 type ml in chat or use plugin manager to open settings"""
 
@@ -287,7 +297,11 @@ class NewMainMenuWindow(MainMenuWindow):
 
 old_fcm = bs.chatmessage
 bs.chatmessage = new_chat_message
-Map._old_init = Map.__init__
+# Kept in our own module rather than on Map: other plugins patch
+# Map.__init__ too, and a shared attribute such as Map._old_init gets
+# overwritten by whichever of them loads last, making the patches call
+# themselves until the stack overflows.
+_original_map_init = Map.__init__
 
 # ba_meta export babase.Plugin
 
@@ -310,7 +324,7 @@ class moodlight(babase.Plugin):
         SettingWindow()
 
     def _new_init(self, vr_overlay_offset: Optional[Sequence[float]] = None) -> None:
-        self._old_init(vr_overlay_offset)
+        _original_map_init(self, vr_overlay_offset)
         in_game = not isinstance(bs.get_foreground_host_session(), mainmenu.MainMenuSession)
         if not in_game:
             return
