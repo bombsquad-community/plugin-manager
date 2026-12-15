@@ -102,10 +102,17 @@
           "name": "BrotherBoard",
           "email": "brobordd@gmail.com",
           "discord": "BrotherBoard",
-          "github": ""
+          "github": "BroBordd"
         }
       ],
       "versions": {
+        "1.1.5": {
+          "api_version": 9,
+          "min_engine_build": 0,
+          "commit_sha": "d8995242",
+          "released_on": "15-12-2026",
+          "md5sum": "74d96b398274adaed1304231ad4d86b2"
+        },
         "1.1.4": {
           "api_version": 9,
           "commit_sha": "99611b9",

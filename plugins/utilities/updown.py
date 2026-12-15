@@ -16,6 +16,17 @@ from bascenev1 import (
     screenmessage as push
 )
 
+plugman = dict(
+    plugin_name="updown",
+    description="Adds UP and DOWN buttons in party window to recall messages in chat.",
+    external_url="https://brobordd.github.io/byBordd",
+    authors=[
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com",
+            "discord": "BrotherBoard", "github": "BroBordd"},
+    ],
+    version="1.1.5",
+)
+
 
 class VeryPW(party.PartyWindow):
     def __init__(s, *args, **kwargs):
@@ -39,6 +50,10 @@ class VeryPW(party.PartyWindow):
 
     def _p(s, i=0):
         s._w1 = gcm()
+        if not s._w1:
+            push("Empty chat")
+            gs('block').play()
+            return
         if s._f:
             s._o = tw(query=s._text_field)
             s._f = False
