@@ -3,7 +3,7 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-Replay v2.0.0 - Simple replay player
+Replay v4.0.0 - Simple replay player
 
 Adds a Replay tab to the watch window and a Replay button to the pause menu.
 
@@ -47,10 +47,10 @@ plugman = dict(
             "github": "BroBordd"
         },
     ],
-    version='2.0.0',
+    version='4.0.0',
 )
 
-VER = '2.0.0'
+VER = '4.0.0'
 
 
 SEEK_KEY = 'replayseek'
