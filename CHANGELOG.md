@@ -2,6 +2,14 @@
 
 <!-- line length=80 columns -->
 
+### 1.2.4 (15-12-2026)
+
+- Fixed enabling, installing or updating a plugin with minigames on
+  BombSquad 1.8.10 and newer, which failed with a TypeError
+- Fixed the plugin window failing to open for an installed plugin the
+  game hasn't loaded, such as a disabled one
+- Fixed a TypeError after pressing Disable in the plugin window
+
 ### 1.2.3 (24-10-2026)
 
 - Show when a plugin was first released in its More info window

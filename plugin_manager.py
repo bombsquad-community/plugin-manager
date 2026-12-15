@@ -15,7 +15,9 @@ import re
 import os
 import copy
 import asyncio
-import pathlib
+import inspect
+import shutil
+import tempfile
 import hashlib
 import weakref
 import threading
@@ -69,7 +71,7 @@ except (ImportError, AttributeError):
 # meant for engine bugs. On older builds it's just a named logger.
 logger = logging.getLogger("ba.user.pluginmanager")
 
-PLUGIN_MANAGER_VERSION = "1.2.3"
+PLUGIN_MANAGER_VERSION = "1.2.4"
 
 # Oldest BombSquad build (babase.app.env.engine_build_number) this release
 # runs on. CI copies it into this version's index.json entry, and plugin
@@ -860,15 +862,22 @@ class PluginLocal:
         with open(self.install_path, "wb") as fout:
             fout.write(content)
 
-    def has_settings(self):
+    def _loaded_plugins(self):
+        # A spec's plugin is None until the game has loaded it, which it
+        # doesn't do for a disabled plugin or one that failed to load.
         for plugin_entry_point, plugin_spec in bui.app.plugins.plugin_specs.items():
-            if plugin_entry_point.startswith(self._entry_point_initials):
-                return plugin_spec.plugin.has_settings_ui()
+            if (plugin_entry_point.startswith(self._entry_point_initials)
+                    and plugin_spec.plugin is not None):
+                yield plugin_spec.plugin
+
+    def has_settings(self):
+        for plugin in self._loaded_plugins():
+            return plugin.has_settings_ui()
+        return False
 
     def launch_settings(self, source_widget):
-        for plugin_entry_point, plugin_spec in bui.app.plugins.plugin_specs.items():
-            if plugin_entry_point.startswith(self._entry_point_initials):
-                return plugin_spec.plugin.show_settings_ui(source_widget)
+        for plugin in self._loaded_plugins():
+            return plugin.show_settings_ui(source_widget)
 
     async def get_content(self):
         if self._content is None:
@@ -903,29 +912,35 @@ class PluginLocal:
         entry_points = await self.get_entry_points()
         return len(entry_points) > 0
 
+    def _scan_minigames(self):
+        """The minigame classes this plugin's file exports.
+
+        Scans a temporary directory holding only a copy of the file, through
+        DirectoryScan's public constructor and run(). Its private per-module
+        method changed signature in 1.8.10 (build 23098), and scanning the
+        whole mods directory would re-read every other plugin as well.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            shutil.copy(self.install_path, directory)
+            scanner = babase._meta.DirectoryScan([directory])
+            # Builds before 1.8 spin in run() until extra paths are set.
+            scanner.set_extras([])
+            scanner.run()
+        return scanner.results.exports.get("bascenev1.GameActivity", [])
+
     def load_minigames(self):
-        scanner = babase._meta.DirectoryScan(paths="")
-        directory, module = self.install_path.rsplit(os.path.sep, 1)
-        scanner._scan_module(
-            pathlib.Path(directory),
-            pathlib.Path(module),
-        )
+        games = self._scan_minigames()
         scanned_results = set(babase.app.meta.scanresults.exports["bascenev1.GameActivity"])
-        for game in scanner.results.exports["bascenev1.GameActivity"]:
+        for game in games:
             if game not in scanned_results:
                 bui.screenmessage(f"{game} minigame loaded")
                 babase.app.meta.scanresults.exports["bascenev1.GameActivity"].append(game)
 
     def unload_minigames(self):
-        scanner = babase._meta.DirectoryScan(paths="")
-        directory, module = self.install_path.rsplit(os.path.sep, 1)
-        scanner._scan_module(
-            pathlib.Path(directory),
-            pathlib.Path(module),
-        )
+        games = self._scan_minigames()
         new_scanned_results_games = []
         for game in babase.app.meta.scanresults.exports["bascenev1.GameActivity"]:
-            if game in scanner.results.exports["bascenev1.GameActivity"]:
+            if game in games:
                 bui.screenmessage(f"{game} minigame unloaded")
             else:
                 new_scanned_results_games.append(game)
@@ -2145,9 +2160,16 @@ class PluginWindow(popup.PopupWindow):
 
     @staticmethod
     def button(fn):
+        async def run_button_callback(self):
+            # The callback is a plain function (the default is a no-op
+            # lambda) or one that returns a coroutine.
+            result = self.button_callback()
+            if inspect.isawaitable(result):
+                await result
+
         async def asyncio_handler(fn, self, *args, **kwargs):
             await fn(self, *args, **kwargs)
-            await self.button_callback()
+            await run_button_callback(self)
 
         def wrapper(self, *args, **kwargs):
             self._ok()
@@ -2156,7 +2178,7 @@ class PluginWindow(popup.PopupWindow):
                 loop.create_task(asyncio_handler(fn, self, *args, **kwargs))
             else:
                 fn(self, *args, **kwargs)
-                loop.create_task(self.button_callback())
+                loop.create_task(run_button_callback(self))
 
         return wrapper
 
