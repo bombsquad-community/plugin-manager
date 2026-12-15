@@ -5,6 +5,8 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
+import logging
+
 import babase
 import bauiv1 as bui
 import bascenev1 as bs
@@ -14,6 +16,16 @@ from bascenev1._coopsession import CoopSession, TEAM_COLORS, TEAM_NAMES
 from bascenev1._multiteamsession import MultiTeamSession
 from bauiv1lib.gather import GatherWindow
 from bauiv1lib.popup import PopupWindow
+
+plugman = dict(
+    plugin_name="max_players",
+    description="Increase the max player limit of 8 players",
+    external_url="https://youtube.com/c/JoseANG3LYT",
+    authors=[
+        {"name": "JoseAng3l", "email": "", "discord": "joseang3l", "github": ""},
+    ],
+    version="1.1.2",
+)
 
 if TYPE_CHECKING:
     from typing import List, Any, Optional, Sequence
@@ -296,11 +308,10 @@ def _save_state(self) -> None:
             'sel_name': sel_name,
         }
     except Exception:
-        babase.print_exception(f'Error saving state for {self}.')
+        logging.exception('Error saving state for %s.', self)
 
 
 def _restore_state(self) -> None:
-    from efro.util import enum_by_value
     try:
         for tab in self._tabs.values():
             tab.restore_state()
@@ -312,7 +323,7 @@ def _restore_state(self) -> None:
         current_tab = self.TabID.ABOUT
         gather_tab_val = babase.app.config.get('Gather Tab')
         try:
-            stored_tab = enum_by_value(self.TabID, gather_tab_val)
+            stored_tab = self.TabID(gather_tab_val)
             if stored_tab in self._tab_row.tabs:
                 current_tab = stored_tab
         except ValueError:
@@ -326,8 +337,7 @@ def _restore_state(self) -> None:
             sel = self._tab_container
         elif isinstance(sel_name, str) and sel_name.startswith('Tab:'):
             try:
-                sel_tab_id = enum_by_value(self.TabID,
-                                           sel_name.split(':')[-1])
+                sel_tab_id = self.TabID(sel_name.split(':')[-1])
             except ValueError:
                 sel_tab_id = self.TabID.ABOUT
             sel = self._tab_row.tabs[sel_tab_id].button
@@ -335,7 +345,7 @@ def _restore_state(self) -> None:
             sel = self._tab_row.tabs[current_tab].button
         bui.containerwidget(edit=self._root_widget, selected_child=sel)
     except Exception:
-        babase.print_exception('Error restoring gather-win state.')
+        logging.exception('Error restoring gather-win state.')
 
 # ba_meta export babase.Plugin
 
