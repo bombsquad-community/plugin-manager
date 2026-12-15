@@ -28,7 +28,7 @@ from bauiv1lib.colorpicker import ColorPickerExact
 from bauiv1lib.confirm import ConfirmWindow
 from bauiv1lib.popup import PopupMenuWindow
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 __author__ = ["Nizar", "Drap"]
 
 plugman = dict(
@@ -2794,12 +2794,31 @@ class BetterPartyWindow(bui.Window):
 _ORIG_PARTY_WINDOW = bui_party.PartyWindow
 
 
-def _party_window_factory(origin: Sequence[float] = (0, 0)):
-    try:
-        return BetterPartyWindow(origin=origin)
-    except Exception:
-        _print_exception('BetterPartyWindow failed; using the stock window')
-        return _ORIG_PARTY_WINDOW(origin=origin)
+class _FallbackPartyWindowMeta(type(BetterPartyWindow)):
+    """Falls back to the stock party window if ours fails to build."""
+
+    def __call__(cls, *args, **kwargs):
+        try:
+            return super().__call__(*args, **kwargs)
+        except Exception:
+            # Only for our own class: a subclass another plugin made of
+            # it gets its own error rather than a window without its
+            # changes.
+            if cls is not SafeBetterPartyWindow:
+                raise
+            _print_exception('BetterPartyWindow failed; using the stock window')
+            return _ORIG_PARTY_WINDOW(*args, **kwargs)
+
+
+# This replaces bauiv1lib.party.PartyWindow, so it has to stay a class:
+# other plugins subclass whatever is there when they are imported.
+class SafeBetterPartyWindow(BetterPartyWindow, metaclass=_FallbackPartyWindowMeta):
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # The stock window's size names, which subclasses lay out with.
+        self._width = self._W
+        self._height = self._H
 
 
 # ba_meta export babase.Plugin
@@ -2811,5 +2830,5 @@ class BetterPartyPlugin(babase.Plugin):
     def __init__(self) -> None:
         super().__init__()
         _migrate_history()
-        bui_party.PartyWindow = _party_window_factory
+        bui_party.PartyWindow = SafeBetterPartyWindow
         _install_hooks()
