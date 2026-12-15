@@ -34,7 +34,7 @@ plugman = dict(
     description="share/import mods, replays, custom characters/maps with link or QR code",
     external_url="https://youtu.be/qtGsFU4cgic",
     authors=[
-        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": ""},
+        {"name": "Mr.Smoothy", "email": "", "discord": "mr.smoothy", "github": "imayushsaini"},
     ],
     version="1.1.2",
 )
