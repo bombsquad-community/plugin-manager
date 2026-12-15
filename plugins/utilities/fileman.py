@@ -75,6 +75,16 @@ from random import uniform as UF
 from threading import Thread
 from pathlib import Path
 
+plugman = dict(
+    plugin_name="fileman",
+    description="Advanced file manager. Adds a button to settings menu. Experimental. Read code to know more.",
+    external_url="https://brobordd.github.io/byBordd",
+    authors=[
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": ""},
+    ],
+    version="1.0.1",
+)
+
 
 class FileMan(MainWindow):
     VER = '1.0'
@@ -1777,7 +1787,7 @@ class FileMan(MainWindow):
         tw(s.pusht, text=t, maxwidth=w*0.95, position=(x/2-25, 40))
 
     def fpush(s):
-        if s.gn:
+        if s.gone():
             return
         n = s.pusho + s.pushi
         if not (1 >= n >= 0):
@@ -1786,8 +1796,17 @@ class FileMan(MainWindow):
         iw(s.pushbg, opacity=n)
         iw(s.pushbg2, opacity=[n*0.4, n][s.amoled])
 
+    def gone(s):
+        # The window can be closed without bye(), e.g. by the toolbar's
+        # back button, which leaves our repeating timers polling dead
+        # widgets. Stop them once the root widget is gone.
+        if not s.gn and not s.p:
+            s.gn = True
+            s.trash.clear()
+        return s.gn
+
     def urlbl(s):
-        if s.gn:
+        if s.gone():
             return
         if s.p.get_selected_child() not in [s.ub, s.drp2, s.drp1, s.urlbg]+s.drkids:
             s.urlbln = False
@@ -1799,7 +1818,7 @@ class FileMan(MainWindow):
             s.drop(1)
 
     def urlspy(s):
-        if s.gn:
+        if s.gone():
             return
         s.url = tw(query=s.urla)
         b1 = exists(s.url)
@@ -1965,7 +1984,13 @@ class byBordd(Plugin):
         teck(0.1, s.kang)
 
     def kang(s):
-        from bauiv1lib.settings.allsettings import AllSettingsWindow as m
+        # BombSquad 1.8 replaced this settings window with a doc-ui page,
+        # which has no room for our button. There, open FileMan from the
+        # plugin's settings button instead (see show_settings_ui).
+        try:
+            from bauiv1lib.settings.allsettings import AllSettingsWindow as m
+        except ImportError:
+            return
         i = '__init__'
         o = getattr(m, i)
         setattr(m, i, lambda z, *a, **k: (o(z, *a, **k), s.mk(z))[0])
@@ -1994,3 +2019,12 @@ class byBordd(Plugin):
 
     def run(s, z):
         z.main_window_replace(new_window=FileMan(s.b))
+
+    def has_settings_ui(s):
+        return True
+
+    def show_settings_ui(s, source_widget):
+        w = UI().get_main_window()
+        if w is None:
+            return
+        w.main_window_replace(lambda: FileMan(source_widget))
