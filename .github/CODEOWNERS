@@ -19,7 +19,6 @@
 /plugins/utilities/power.py       @BroBordd
 /plugins/utilities/replay.py      @BroBordd
 /plugins/utilities/topmsg.py      @BroBordd
-/plugins/utilities/sandbox.py     @BroBordd
 
 # "Copyright 2026 - by Drap & Nizar". Nizar has no GitHub username on
 # record (plugman `github` is empty), so only Drap can be requested.
