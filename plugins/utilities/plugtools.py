@@ -68,6 +68,16 @@ from ast import (
     Name
 )
 
+plugman = dict(
+    plugin_name="plugtools",
+    description="Live Plugin Action. Beta. Adds a dev console tab for plugin management. For full features, read the first lines in the py file, or look in the source.",
+    external_url="https://brobordd.github.io/byBordd",
+    authors=[
+        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
+    ],
+    version="1.5.2",
+)
+
 class PlugTools(TAB):
     KEY = 'PT_BY'
     def __init__(s):
