@@ -99,14 +99,6 @@ HEADERS = {
 }
 PLUGIN_DIRECTORY = babase.app.env.python_directory_user
 
-NETWORK_REQUEST_TIMEOUT = 10  # seconds
-# Seconds to wait before also trying a host's next address while the
-# earlier ones are still connecting (RFC 8305's connection attempt delay).
-CONNECT_ATTEMPT_DELAY = 0.25
-# Seconds app shutdown waits for network requests to end. The engine
-# reports a fatal error once a shutdown task passes 12.
-NETWORK_SHUTDOWN_GRACE = 5
-
 # The plugin manager's own entry in the game's config. StartupTasks
 # creates and fills it in on every launch (see setup_config()).
 CONFIG_KEY = "Community Plugin Manager"
@@ -135,21 +127,6 @@ def _set_update_failures(count):
 
 loop = babase.app.asyncio_loop
 pool = babase.app.threadpool
-
-# babase.app.threadpool (aka `pool`, also wired up as the asyncio loop's
-# default executor) is reserved for short parallel work and warns/starves
-# on long-running tasks. Network requests routinely run past that, so they
-# get their own small dedicated pool instead.
-_network_pool = concurrent.futures.ThreadPoolExecutor(
-    max_workers=4,
-    thread_name_prefix="PluginManagerNetwork",
-)
-
-# Set at app shutdown so requests stop rather than start or keep connecting.
-_network_shutting_down = threading.Event()
-# The HTTP connections requests have open, so shutdown can close them.
-_open_connections = weakref.WeakSet()
-_open_connections_lock = threading.Lock()
 
 
 open_popups = []
@@ -257,226 +234,277 @@ class CategoryMetadataParseError(Exception):
     pass
 
 
-@contextlib.contextmanager
-def network_errors_as_urlerror():
-    """Normalize network failures into urllib.error.URLError.
+class Network:
+    """Every network request the plugin manager makes.
 
-    Every caller in here reports connectivity problems by catching
-    URLError, but urllib only guarantees that shape while it is building
-    the request. Once urlopen() has returned, a socket timeout surfaces
-    as a bare TimeoutError and a truncated/dropped response as an
-    http.client.HTTPException, both of which sail past those handlers.
-    Since NETWORK_REQUEST_TIMEOUT made timeouts reachable at all, wrap
-    the whole fetch so callers only ever have one exception to catch.
+    Requests run on a small pool of their own, through a urllib opener
+    whose connections try a host's addresses side by side (see
+    _create_connection()), and come back as bytes or a file on disk.
+    Connectivity problems of any kind surface as urllib.error.URLError.
+    Only the class is used, never an instance.
     """
-    try:
-        yield
-    except urllib.error.URLError:
-        # Includes HTTPError; already the shape callers expect.
-        raise
-    except (TimeoutError, http.client.HTTPException) as e:
-        raise urllib.error.URLError(e) from e
 
+    REQUEST_TIMEOUT = 10  # seconds
+    # Seconds to wait before also trying a host's next address while the
+    # earlier ones are still connecting (RFC 8305's connection attempt delay).
+    CONNECT_ATTEMPT_DELAY = 0.25
+    # Seconds app shutdown waits for requests to end. The engine reports a
+    # fatal error once a shutdown task passes 12.
+    SHUTDOWN_GRACE = 5
 
-def _create_connection(address, timeout=NETWORK_REQUEST_TIMEOUT, source_address=None):
-    """socket.create_connection(), racing a host's addresses.
-
-    socket.create_connection() tries the addresses one after another and
-    gives each the full timeout, so a host whose first addresses can't be
-    reached takes a timeout for each of them. raw.githubusercontent.com
-    lists four IPv6 addresses first, and on a network where IPv6 is
-    broken every request waited 40 seconds before reaching IPv4. Here
-    another attempt starts every CONNECT_ATTEMPT_DELAY seconds, with the
-    address families taking turns, the first to connect is used, and
-    `timeout` bounds the whole connect rather than each attempt.
-    """
-    host, port = address
-    if not isinstance(timeout, (int, float)):
-        # socket._GLOBAL_DEFAULT_TIMEOUT, when no timeout was given.
-        timeout = NETWORK_REQUEST_TIMEOUT
-    # Looked up on the module at call time, so DNSBlockWorkaround applies.
-    addrinfos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-    by_family = {}
-    for addrinfo in addrinfos:
-        by_family.setdefault(addrinfo[0], []).append(addrinfo)
-    to_try = [addrinfo
-              for turn in itertools.zip_longest(*by_family.values())
-              for addrinfo in turn if addrinfo is not None]
-    in_progress = {0, errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK,
-                   getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)}
-
-    deadline = time.monotonic() + timeout
-    next_attempt = 0.0
-    selector = selectors.DefaultSelector()
-    connecting = []
-    errors = []
-    connected = None
-    try:
-        while connected is None:
-            if _network_shutting_down.is_set():
-                raise OSError("The game is shutting down.")
-            now = time.monotonic()
-            if now >= deadline:
-                raise TimeoutError(f"Timed out connecting to {host}:{port}.")
-            if to_try and (now >= next_attempt or not connecting):
-                family, type_, proto, _, sockaddr = to_try.pop(0)
-                next_attempt = now + CONNECT_ATTEMPT_DELAY
-                sock = socket.socket(family, type_, proto)
-                try:
-                    sock.setblocking(False)
-                    if source_address:
-                        sock.bind(source_address)
-                    result = sock.connect_ex(sockaddr)
-                    if result not in in_progress:
-                        raise OSError(result, os.strerror(result))
-                except OSError as e:
-                    errors.append(e)
-                    sock.close()
-                    continue
-                connecting.append(sock)
-                selector.register(sock, selectors.EVENT_WRITE)
-                continue
-            if not connecting:
-                raise errors[0]
-            wait_until = min(deadline, next_attempt) if to_try else deadline
-            # Wake at least every 0.25s to notice the game shutting down.
-            wait = min(max(wait_until - now, 0), 0.25)
-            # Writable means the connect finished, either way: SO_ERROR says
-            # which. (On Windows, selectors folds failed connects in too.)
-            for key, _ in selector.select(wait):
-                sock = key.fileobj
-                selector.unregister(sock)
-                connecting.remove(sock)
-                result = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                if result == 0 and connected is None:
-                    connected = sock
-                else:
-                    if result != 0:
-                        errors.append(OSError(result, os.strerror(result)))
-                    sock.close()
-    finally:
-        for sock in connecting:
-            sock.close()
-        selector.close()
-    connected.settimeout(timeout)
-    return connected
-
-
-class _RacingConnectMixin:
-    """An HTTP(S) connection that connects with _create_connection()."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._create_connection = _create_connection
-
-    def connect(self):
-        with _open_connections_lock:
-            _open_connections.add(self)
-        super().connect()
-
-
-class _HTTPConnection(_RacingConnectMixin, http.client.HTTPConnection):
-    pass
-
-
-class _HTTPSConnection(_RacingConnectMixin, http.client.HTTPSConnection):
-    pass
-
-
-class _HTTPHandler(urllib.request.HTTPHandler):
-    def http_open(self, req):
-        return self.do_open(_HTTPConnection, req)
-
-
-class _HTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req):
-        return self.do_open(_HTTPSConnection, req, context=self._context)
-
-
-# Used instead of urllib.request.urlopen() for every request made here.
-# build_opener() keeps its other default handlers (proxies, redirects).
-_url_opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
-
-
-def _urlopen(request, timeout=NETWORK_REQUEST_TIMEOUT):
-    return _url_opener.open(request, timeout=timeout)
-
-
-def _abort_network_requests():
-    """Make the requests in flight fail now, and any new ones at once.
-
-    Closing the connections' sockets ends reads that would otherwise
-    wait out NETWORK_REQUEST_TIMEOUT. socket.socket.shutdown() is called
-    directly because SSLSocket's own shutdown() also unwraps the TLS
-    layer under the worker that is still reading from it.
-    """
-    _network_shutting_down.set()
-    with _open_connections_lock:
-        connections = list(_open_connections)
-    for connection in connections:
-        sock = connection.sock
-        if sock is None:
-            continue
-        try:
-            socket.socket.shutdown(sock, socket.SHUT_RDWR)
-        except OSError:
-            # Not connected (yet, or any more).
-            pass
-
-
-def send_network_request(request):
-    """Fetch `request` and return its full body as bytes.
-
-    The body is read here rather than handed back unread, because reading
-    it is itself a blocking call that can time out, and callers await this
-    from the event loop thread, where doing so would both stall the game
-    and raise outside network_errors_as_urlerror()'s reach.
-    """
-    with network_errors_as_urlerror():
-        with _urlopen(request) as response:
-            return response.read()
-
-
-async def async_send_network_request(request):
-    content = await loop.run_in_executor(_network_pool, send_network_request, request)
-    return content
-
-
-def stream_network_response_to_file(request, file, md5sum=None, retries=3):
-    chunk_size = 16 * 1024
-    content = b""
-    with network_errors_as_urlerror():
-        with _urlopen(request) as response:
-            with open(file, "wb") as fout:
-                while True:
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    fout.write(chunk)
-                    content += chunk
-    if md5sum and hashlib.md5(content).hexdigest() != md5sum:
-        if retries <= 0:
-            raise MD5CheckSumFailed("MD5 checksum match failed.")
-        return stream_network_response_to_file(
-            request,
-            file,
-            md5sum=md5sum,
-            retries=retries-1,
-        )
-    return content
-
-
-async def async_stream_network_response_to_file(request, file, md5sum=None, retries=3):
-
-    content = await loop.run_in_executor(
-        _network_pool,
-        stream_network_response_to_file,
-        request,
-        file,
-        md5sum,
-        retries,
+    # babase.app.threadpool (aka `pool`, also wired up as the asyncio loop's
+    # default executor) is reserved for short parallel work and warns/starves
+    # on long-running tasks. Network requests routinely run past that, so
+    # they get their own small dedicated pool instead.
+    _pool = concurrent.futures.ThreadPoolExecutor(
+        max_workers=4,
+        thread_name_prefix="PluginManagerNetwork",
     )
-    return content
+    # Set at app shutdown so requests stop rather than start or keep
+    # connecting.
+    _shutting_down = threading.Event()
+    # The HTTP connections requests have open, so shutdown can close them.
+    _open_connections = weakref.WeakSet()
+    _open_connections_lock = threading.Lock()
+
+    @classmethod
+    async def send(cls, request):
+        """Fetch `request` and return its full body as bytes."""
+        return await loop.run_in_executor(cls._pool, cls._send, request)
+
+    @classmethod
+    async def download(cls, request, file, md5sum=None, retries=3):
+        """Save `request`'s body to `file` and return it as bytes.
+
+        With `md5sum`, a body that doesn't match it is fetched again, up
+        to `retries` more times, before MD5CheckSumFailed is raised.
+        """
+        return await loop.run_in_executor(
+            cls._pool, cls._download, request, file, md5sum, retries)
+
+    @classmethod
+    def urlopen(cls, request, timeout=REQUEST_TIMEOUT):
+        """urllib.request.urlopen(), connecting the way requests here do.
+
+        Blocking, so for code already off the event loop's thread.
+        """
+        return cls._opener.open(request, timeout=timeout)
+
+    @classmethod
+    async def shutdown(cls) -> None:
+        """Stop the requests and their workers, for app shutdown.
+
+        Requests in flight are made to fail at once and queued ones are
+        cancelled, then the workers are joined. ThreadPoolExecutor's
+        shutdown(wait=True) blocks, so it's run on a throwaway thread and
+        awaited from here rather than blocking the event loop (other
+        shutdown tasks run concurrently with this one).
+
+        The wait is capped: a worker can still be stuck where nothing can
+        interrupt it, such as a DNS lookup, and the engine treats a
+        shutdown task that runs past its own limit as a fatal error. The
+        workers are daemon threads, so one left running doesn't keep the
+        game from exiting.
+        """
+        cls._abort()
+        done = asyncio.Event()
+
+        def _join() -> None:
+            cls._pool.shutdown(wait=True, cancel_futures=True)
+            loop.call_soon_threadsafe(done.set)
+
+        threading.Thread(target=_join, daemon=True).start()
+        try:
+            await asyncio.wait_for(done.wait(), cls.SHUTDOWN_GRACE)
+        except asyncio.TimeoutError:
+            logger.warning("Network requests were still running at shutdown.")
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _errors_as_urlerror():
+        """Normalize network failures into urllib.error.URLError.
+
+        Every caller in here reports connectivity problems by catching
+        URLError, but urllib only guarantees that shape while it is building
+        the request. Once urlopen() has returned, a socket timeout surfaces
+        as a bare TimeoutError and a truncated/dropped response as an
+        http.client.HTTPException, both of which sail past those handlers.
+        Since REQUEST_TIMEOUT made timeouts reachable at all, wrap the whole
+        fetch so callers only ever have one exception to catch.
+        """
+        try:
+            yield
+        except urllib.error.URLError:
+            # Includes HTTPError; already the shape callers expect.
+            raise
+        except (TimeoutError, http.client.HTTPException) as e:
+            raise urllib.error.URLError(e) from e
+
+    @classmethod
+    def _send(cls, request):
+        # The body is read here rather than handed back unread, because
+        # reading it is itself a blocking call that can time out, and
+        # send()'s callers are on the event loop thread, where doing so
+        # would both stall the game and raise outside
+        # _errors_as_urlerror()'s reach.
+        with cls._errors_as_urlerror():
+            with cls.urlopen(request) as response:
+                return response.read()
+
+    @classmethod
+    def _download(cls, request, file, md5sum, retries):
+        chunk_size = 16 * 1024
+        content = b""
+        with cls._errors_as_urlerror():
+            with cls.urlopen(request) as response:
+                with open(file, "wb") as fout:
+                    while True:
+                        chunk = response.read(chunk_size)
+                        if not chunk:
+                            break
+                        fout.write(chunk)
+                        content += chunk
+        if md5sum and hashlib.md5(content).hexdigest() != md5sum:
+            if retries <= 0:
+                raise MD5CheckSumFailed("MD5 checksum match failed.")
+            return cls._download(request, file, md5sum, retries - 1)
+        return content
+
+    @classmethod
+    def _abort(cls):
+        """Make the requests in flight fail now, and any new ones at once.
+
+        Closing the connections' sockets ends reads that would otherwise
+        wait out REQUEST_TIMEOUT. socket.socket.shutdown() is called
+        directly because SSLSocket's own shutdown() also unwraps the TLS
+        layer under the worker that is still reading from it.
+        """
+        cls._shutting_down.set()
+        with cls._open_connections_lock:
+            connections = list(cls._open_connections)
+        for connection in connections:
+            sock = connection.sock
+            if sock is None:
+                continue
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                # Not connected (yet, or any more).
+                pass
+
+    @classmethod
+    def _create_connection(cls, address, timeout=REQUEST_TIMEOUT, source_address=None):
+        """socket.create_connection(), racing a host's addresses.
+
+        socket.create_connection() tries the addresses one after another and
+        gives each the full timeout, so a host whose first addresses can't be
+        reached takes a timeout for each of them. raw.githubusercontent.com
+        lists four IPv6 addresses first, and on a network where IPv6 is
+        broken every request waited 40 seconds before reaching IPv4. Here
+        another attempt starts every CONNECT_ATTEMPT_DELAY seconds, with the
+        address families taking turns, the first to connect is used, and
+        `timeout` bounds the whole connect rather than each attempt.
+        """
+        host, port = address
+        if not isinstance(timeout, (int, float)):
+            # socket._GLOBAL_DEFAULT_TIMEOUT, when no timeout was given.
+            timeout = cls.REQUEST_TIMEOUT
+        # Looked up on the module at call time, so DNSBlockWorkaround applies.
+        addrinfos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        by_family = {}
+        for addrinfo in addrinfos:
+            by_family.setdefault(addrinfo[0], []).append(addrinfo)
+        to_try = [addrinfo
+                  for turn in itertools.zip_longest(*by_family.values())
+                  for addrinfo in turn if addrinfo is not None]
+        in_progress = {0, errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK,
+                       getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)}
+
+        deadline = time.monotonic() + timeout
+        next_attempt = 0.0
+        selector = selectors.DefaultSelector()
+        connecting = []
+        errors = []
+        connected = None
+        try:
+            while connected is None:
+                if cls._shutting_down.is_set():
+                    raise OSError("The game is shutting down.")
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError(f"Timed out connecting to {host}:{port}.")
+                if to_try and (now >= next_attempt or not connecting):
+                    family, type_, proto, _, sockaddr = to_try.pop(0)
+                    next_attempt = now + cls.CONNECT_ATTEMPT_DELAY
+                    sock = socket.socket(family, type_, proto)
+                    try:
+                        sock.setblocking(False)
+                        if source_address:
+                            sock.bind(source_address)
+                        result = sock.connect_ex(sockaddr)
+                        if result not in in_progress:
+                            raise OSError(result, os.strerror(result))
+                    except OSError as e:
+                        errors.append(e)
+                        sock.close()
+                        continue
+                    connecting.append(sock)
+                    selector.register(sock, selectors.EVENT_WRITE)
+                    continue
+                if not connecting:
+                    raise errors[0]
+                wait_until = min(deadline, next_attempt) if to_try else deadline
+                # Wake at least every 0.25s to notice the game shutting down.
+                wait = min(max(wait_until - now, 0), 0.25)
+                # Writable means the connect finished, either way: SO_ERROR
+                # says which. (On Windows, selectors folds failed connects in
+                # too.)
+                for key, _ in selector.select(wait):
+                    sock = key.fileobj
+                    selector.unregister(sock)
+                    connecting.remove(sock)
+                    result = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    if result == 0 and connected is None:
+                        connected = sock
+                    else:
+                        if result != 0:
+                            errors.append(OSError(result, os.strerror(result)))
+                        sock.close()
+        finally:
+            for sock in connecting:
+                sock.close()
+            selector.close()
+        connected.settimeout(timeout)
+        return connected
+
+    class _RacingConnectMixin:
+        """An HTTP(S) connection that connects with _create_connection()."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = Network._create_connection
+
+        def connect(self):
+            with Network._open_connections_lock:
+                Network._open_connections.add(self)
+            super().connect()
+
+    class _HTTPConnection(_RacingConnectMixin, http.client.HTTPConnection):
+        pass
+
+    class _HTTPSConnection(_RacingConnectMixin, http.client.HTTPSConnection):
+        pass
+
+    class _HTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Network._HTTPConnection, req)
+
+    class _HTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Network._HTTPSConnection, req, context=self._context)
+
+    # build_opener() keeps its other default handlers (proxies, redirects).
+    _opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
 
 
 def partial_format(string_template, **kwargs):
@@ -579,7 +607,7 @@ class DNSBlockWorkaround:
 
     @classmethod
     def _resolve_using_google_dns(cls, hostname):
-        response = _urlopen(f"https://dns.google/resolve?name={hostname}")
+        response = Network.urlopen(f"https://dns.google/resolve?name={hostname}")
         response = response.read()
         response = json.loads(response)
         # Answers can include CNAME records (type 5) alongside the A (1) and
@@ -795,7 +823,7 @@ class Category:
                 self.meta_url.format(content_type="raw", tag=self.tag),
                 headers=self.request_headers,
             )
-            content = await async_send_network_request(request)
+            content = await Network.send(request)
             self._metadata = json.loads(content)
             self.set_category_global_cache("metadata", self._metadata)
         return self
@@ -1052,7 +1080,7 @@ class PluginLocal:
 
     async def set_content_from_network_response(self, request, md5sum=None, retries=3):
         if not self._content:
-            self._content = await async_stream_network_response_to_file(
+            self._content = await Network.download(
                 request,
                 self.install_path,
                 md5sum=md5sum,
@@ -1308,7 +1336,7 @@ class PluginManager:
                 ),
                 headers=self.request_headers,
             )
-            content = await async_send_network_request(request)
+            content = await Network.send(request)
             index = json.loads(content)
             self.set_index_global_cache(index)
             self._index = index
@@ -1338,7 +1366,7 @@ class PluginManager:
                 tag=CURRENT_TAG
             ),
                 headers=self.request_headers)
-            content = await async_send_network_request(request)
+            content = await Network.send(request)
             self._changelog = content.decode()
             self.set_changelog_source_global_cache(self._changelog)
         return self._changelog
@@ -1479,7 +1507,7 @@ class PluginManager:
             tag=commit_sha,
         )
         try:
-            content = await async_send_network_request(download_url)
+            content = await Network.send(download_url)
             if hashlib.md5(content).hexdigest() != to_version_info["md5sum"]:
                 raise MD5CheckSumFailed("MD5 checksum failed during plugin manager update.")
         except (MD5CheckSumFailed, urllib.error.URLError):
@@ -4182,42 +4210,13 @@ class EntryPoint(babase.Plugin):
         # Then the optional pieces, each on its own so one breaking (an
         # engine change, say) costs only that piece.
         try:
-            babase.app.add_shutdown_task(self._shutdown_network_pool())
+            babase.app.add_shutdown_task(Network.shutdown())
         except Exception:
-            logger.exception("Failed to register the network pool shutdown.")
+            logger.exception("Failed to register the network shutdown.")
         try:
             self._install_settings_patches()
         except Exception:
             logger.exception("Failed to patch the settings window.")
-
-    @staticmethod
-    async def _shutdown_network_pool() -> None:
-        """Stop the network requests and their workers at app shutdown.
-
-        Requests in flight are made to fail at once and queued ones are
-        cancelled, then the workers are joined. ThreadPoolExecutor's
-        shutdown(wait=True) blocks, so it's run on a throwaway thread and
-        awaited from here rather than blocking the event loop (other
-        shutdown tasks run concurrently with this one).
-
-        The wait is capped: a worker can still be stuck where nothing can
-        interrupt it, such as a DNS lookup, and the engine treats a
-        shutdown task that runs past its own limit as a fatal error. The
-        workers are daemon threads, so one left running doesn't keep the
-        game from exiting.
-        """
-        _abort_network_requests()
-        done = asyncio.Event()
-
-        def _join() -> None:
-            _network_pool.shutdown(wait=True, cancel_futures=True)
-            loop.call_soon_threadsafe(done.set)
-
-        threading.Thread(target=_join, daemon=True).start()
-        try:
-            await asyncio.wait_for(done.wait(), NETWORK_SHUTDOWN_GRACE)
-        except asyncio.TimeoutError:
-            logger.warning("Network requests were still running at shutdown.")
 
     @staticmethod
     def _install_settings_patches():
