@@ -141,9 +141,9 @@ class Setting(StrEnum):
     AUTO_UPDATE_PLUGINS = "Auto Update Plugins", True
     AUTO_ENABLE_PLUGINS = "Auto Enable Plugins After Installation", True
     NOTIFY_NEW_PLUGINS = "Notify New Plugins", True
-    # Network looks hosts up over HTTPS. Off unless the player turns it
-    # on; it's for networks whose DNS blocks or misdirects GitHub.
-    DNS_OVER_HTTPS = "Use DNS over HTTPS", False
+    # Network looks hosts up over HTTPS, for networks whose DNS blocks or
+    # misdirects GitHub, falling back to the system resolver when it can't.
+    DNS_OVER_HTTPS = "Use DNS over HTTPS", True
 
 
 # Consecutive failed self-updates (kept in the config) before the player
