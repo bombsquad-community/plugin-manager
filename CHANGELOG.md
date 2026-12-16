@@ -16,6 +16,8 @@
   in the plugin manager's settings
 - Settings opens as a window of its own, with a back button, instead
   of a popup over the plugin list
+- On small screens the plugin manager and its settings fill the whole
+  screen, like the game's own windows
 
 ### 1.2.4 (15-12-2026)
 

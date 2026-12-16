@@ -180,6 +180,24 @@ def _remove_popup(popup):
         pass
 
 
+# At small UI scale main windows fill the screen the way the game's own
+# do (see bauiv1lib.template): the window is made bigger than any screen
+# so its edges never show, and its layout goes in the middle of it.
+SMALL_SCALE_WINDOW_SIZE = (1400, 1200)
+
+
+def _centered_content(root_widget, content_size):
+    """A transparent container for a main window's layout, centred in it."""
+    window_size = SMALL_SCALE_WINDOW_SIZE
+    return bui.containerwidget(
+        parent=root_widget,
+        size=content_size,
+        position=((window_size[0] - content_size[0]) / 2,
+                  (window_size[1] - content_size[1]) / 2),
+        background=False,
+    )
+
+
 def _close_open_popups():
     """Close the popups open over a main window that is going away.
 
@@ -3039,16 +3057,23 @@ class PluginManagerWindow(bui.MainWindow):
         if origin_widget:
             transition = "in_scale"
 
+        content_size = (self._width, self._height + top_extra)
+        small = _uiscale() is babase.UIScale.SMALL
         super().__init__(
             root_widget=bui.containerwidget(
-                size=(self._width, self._height + top_extra),
+                size=SMALL_SCALE_WINDOW_SIZE if small else content_size,
                 toolbar_visibility="menu_minimal",
                 scale=_by_scale(1.9, 1.5, 1.0),
-                stack_offset=(0, -25) if _uiscale() is babase.UIScale.SMALL else (0, 0)
+                stack_offset=(0, -25) if small else (0, 0)
             ),
             transition=transition,
             origin_widget=origin_widget,
+            # The backing only covers the screen it was sized for.
+            refresh_on_screen_size_changes=small,
         )
+        # What the rest of the window draws into.
+        self._content = (_centered_content(self._root_widget, content_size)
+                         if small else self._root_widget)
 
         back_pos_x = 5 + _by_scale(37, 27, 68)
         back_pos_y = self._height - _by_scale(95, 65, 50)
@@ -3060,7 +3085,7 @@ class PluginManagerWindow(bui.MainWindow):
             )
         else:
             self._back_button = back_button = bui.buttonwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(back_pos_x, back_pos_y),
                 size=(60, 60),
                 scale=0.8,
@@ -3073,7 +3098,7 @@ class PluginManagerWindow(bui.MainWindow):
 
         title_pos = self._height - _by_scale(83, 50, 50)
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(-10, title_pos),
             size=(self._width, 25),
             text="Community Plugin Manager",
@@ -3087,7 +3112,7 @@ class PluginManagerWindow(bui.MainWindow):
         loading_pos_y = self._height - _by_scale(275, 235, 270)
 
         self._plugin_manager_status_text = bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(-5, loading_pos_y),
             size=(self._width, 25),
             text="",
@@ -3098,7 +3123,7 @@ class PluginManagerWindow(bui.MainWindow):
             maxwidth=400,
         )
         self._loading_spinner = bui.spinnerwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(self._width * 0.5, loading_pos_y),
             style='bomb',
             size=48,
@@ -3168,7 +3193,7 @@ class PluginManagerWindow(bui.MainWindow):
         scroll_pos_x = _by_scale(70, 50, 70)
         scroll_pos_y = _by_scale(100, 35, 40)
         self._scrollwidget = sw = bui.scrollwidget(
-            parent=self._root_widget,
+            parent=self._content,
             size=(scroll_size_x, scroll_size_y),
             position=(scroll_pos_x, scroll_pos_y)
         )
@@ -3197,7 +3222,7 @@ class PluginManagerWindow(bui.MainWindow):
 
         if self.filter_button is None:
             self.filter_button = b = bui.buttonwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(pos_x, pos_y),
                 size=(187, 30),
                 label=label,
@@ -3231,7 +3256,7 @@ class PluginManagerWindow(bui.MainWindow):
         filter_txt_pos_x = _by_scale(60, 40, 50)
         filter_txt_pos_y = search_bar_pos_y + _by_scale(3, 4, 8)
 
-        bui.textwidget(parent=self._root_widget,
+        bui.textwidget(parent=self._content,
                        text="Filter",
                        position=(filter_txt_pos_x, filter_txt_pos_y),
                        selectable=False,
@@ -3243,7 +3268,7 @@ class PluginManagerWindow(bui.MainWindow):
         filter_txt = babase.Lstr(resource='filterText')
         search_bar_maxwidth = search_bar_size_x - _by_scale(95, 77, 85)
         self._filter_widget = bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             text="",
             size=(search_bar_size_x, search_bar_size_y),
             position=(search_bar_pos_x, search_bar_pos_y),
@@ -3266,7 +3291,7 @@ class PluginManagerWindow(bui.MainWindow):
             if not self._filter_widget:
                 # Search filter widget got destroyed. No point checking for filter text anymore.
                 return
-            filter_text = bui.textwidget(parent=self._root_widget, query=self._filter_widget)
+            filter_text = bui.textwidget(parent=self._content, query=self._filter_widget)
             if self.selected_category is None:
                 continue
             try:
@@ -3278,7 +3303,7 @@ class PluginManagerWindow(bui.MainWindow):
         settings_pos_x = _by_scale(610, 500, 510)
         settings_pos_y = _by_scale(130, 60, 70)
         controller_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(settings_pos_x, settings_pos_y),
             size=(30, 30),
             button_type="square",
@@ -3294,7 +3319,7 @@ class PluginManagerWindow(bui.MainWindow):
             )
         )
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(settings_pos_x, settings_pos_y),
             size=(30, 30),
             color=(0.8, 0.95, 1),
@@ -3307,7 +3332,7 @@ class PluginManagerWindow(bui.MainWindow):
         refresh_pos_y = _by_scale(180, 108, 120)
 
         controller_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(refresh_pos_x, refresh_pos_y),
             size=(30, 30),
             button_type="square",
@@ -3325,7 +3350,7 @@ class PluginManagerWindow(bui.MainWindow):
             right_widget=controller_button
         )
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(refresh_pos_x, refresh_pos_y),
             size=(30, 30),
             color=(0.8, 0.95, 1),
@@ -3591,10 +3616,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
 
         content_size = (width, height + title_band)
         small = _uiscale() is bui.UIScale.SMALL
-        # At small scale, like the game's own windows, the backing is made
-        # bigger than the screen so its edges never show, and the layout
-        # sits in the middle of it. Otherwise the window is the layout.
-        window_size = (1400, 1200) if small else content_size
+        window_size = SMALL_SCALE_WINDOW_SIZE if small else content_size
 
         if origin_widget:
             transition = "in_scale"
@@ -3610,16 +3632,8 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             refresh_on_screen_size_changes=small,
         )
         # What draw_ui() and the back button draw into.
-        if small:
-            self._content = bui.containerwidget(
-                parent=self._root_widget,
-                size=content_size,
-                position=((window_size[0] - content_size[0]) / 2,
-                          (window_size[1] - content_size[1]) / 2),
-                background=False,
-            )
-        else:
-            self._content = self._root_widget
+        self._content = (_centered_content(self._root_widget, content_size)
+                         if small else self._root_widget)
 
         # As in PluginManagerWindow: at small scale the toolbar has the back
         # button.
