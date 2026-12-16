@@ -3,7 +3,7 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-PlugTools v1.5 - Live Plugin Action
+PlugTools v1.5.2 - Live Plugin Action
 
 Beta. Feedback is appreciated.
 Adds a dev console tab for plugin management.
@@ -36,7 +36,7 @@ from os import (
 from babase import (
     PluginSpec,
     Plugin,
-    Call,
+    CallPartial,
     env,
     app
 )
@@ -47,14 +47,13 @@ from babase._devconsole import (
 from bauiv1 import (
     get_string_width as sw,
     SpecialChar as sc,
-    charstr as cs,
     apptimer as teck,
     screenmessage as push,
     getsound as gs
 )
 from traceback import format_exc as ERR
 from datetime import datetime
-from importlib import reload
+from importlib import reload, invalidate_caches
 from typing import override
 from sys import modules
 from gc import collect
@@ -73,11 +72,9 @@ plugman = dict(
     plugin_name="plugtools",
     description="Live Plugin Action. Beta. Adds a dev console tab for plugin management. For full features, read the first lines in the py file, or look in the source.",
     external_url="https://brobordd.github.io/byBordd",
-    authors=[
-        {"name": "BrotherBoard", "email": "brobordd@gmail.com",
-            "discord": "BrotherBoard", "github": "BroBordd"},
-    ],
-    version="1.5.1",
+    authors=[{"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
+             ],
+    version="1.5.2",
 )
 
 
@@ -85,7 +82,7 @@ class PlugTools(TAB):
     KEY = 'PT_BY'
 
     def __init__(s):
-        s.bys = META()
+        s.bys = [_ for _ in META() if isfile(PAT(_))]
         s.bad = []
         s.logs = 'No errors'
         s.mem = {_: MT(_) for _ in s.bys}
@@ -94,36 +91,33 @@ class PlugTools(TAB):
         s.spy()
 
     def spy(s):
+        teck(0.1, s.spy)
         b = 0
         for _ in s.bys.copy():
             if not exists(PAT(_)):
                 s.bys.remove(_)
-                push(f'Plugin {_} suddenly disappeared!\nAnd so, was removed from list.', color=(1, 1, 0))
+                s.mem.pop(_, None)
+                if _ in s.bad:
+                    s.bad.remove(_)
+                push(
+                    f'Plugin {_} suddenly disappeared!\\nAnd so, was removed from list.', color=(1, 1, 0))
                 gs('block').play()
-                s.eye = look()
                 if s.hl() == _:
-                    s.hl(None)
+                    app.config[s.KEY] = None
                 b = 1
-                sp = app.plugins.plugin_specs.get(_, 0)
-                if not sp:
-                    continue
                 p = app.plugins
-                if getattr(sp, 'enabled', False):
-                    o = sp.plugin
-                    if o in p.active_plugins:
-                        p.active_plugins.remove(o)
-                    if o in p.plugin_specs:
-                        p.plugin_specs.pop(o)
-                    del sp.plugin, o
-                    collect()
-                    try:
-                        reload(modules[NAM(_, 0)])
-                    except:
-                        pass
+                sp = p.plugin_specs.pop(_, None)
+                o = getattr(sp, 'plugin', None)
+                if o in p.active_plugins:
+                    p.active_plugins.remove(o)
+                if sp is not None:
+                    sp.plugin = None
+                modules.pop(NAM(_, 0), None)
+                collect()
                 continue
             if MT(_) != s.mem[_] and _ not in s.bad:
                 s.bad.append(_)
-                push(f'Plugin {_} was modified!\nSee if you want to take action.', color=(1, 1, 0))
+                push(f'Plugin {_} was modified!\\nSee if you want to take action.', color=(1, 1, 0))
                 gs('dingSmall').play()
                 b = 1
         if hasattr(s, 'sp'):
@@ -132,23 +126,21 @@ class PlugTools(TAB):
                 s.e = e
                 b = 1
         eye = look()
-        s1 = set(s.eye)
-        s2 = set(eye)
-        df = list(s2-s1)
         nu = []
-        if df:
-            for dd in df:
-                try:
-                    _ = kang(dd)
-                except:
-                    eye.remove(dd)
-                    continue
-                nu.append(_)
-                s.bys.append(_)
-                s.mem[_] = 0
-                s.bad.append(_)
-            s.eye = eye
+        for dd in eye - s.eye:
+            try:
+                _ = kang(dd[0])
+            except Exception:
+                eye.discard(dd)
+                continue
+            if _ is None or _ in s.bys:
+                continue
+            nu.append(_)
+            s.bys.append(_)
+            s.mem[_] = 0
+            s.bad.append(_)
             b = 1
+        s.eye = eye
         if nu:
             l = len(nu)
             push(f"Found {l} new plugin{['s', ''][l == 1]}:\n{', '.join(nu)}\nSee what to do with {['it', 'them'][l != 1]}", color=(
@@ -159,27 +151,21 @@ class PlugTools(TAB):
                 s.request_refresh()
             except RuntimeError:
                 pass
-        teck(0.1, s.spy)
 
     @override
     def refresh(s):
-        # Preload
         by = s.hl()
         if by not in s.bys:
             by = None
-            s.hl(None)
         s.by = by
         s.sp = app.plugins.plugin_specs.get(by, 0) if by else 0
-        s.i = getattr(s, 'i', 0 if by is None else s.bys.index(by)//10)
-        # UI
+        s.i = min(getattr(s, 'i', 0 if by is None else s.bys.index(by)//10), max(len(s.bys)-1, 0)//10)
         w = s.width
         x = -w/2
         z = x+w
-        # Bools
         e = s.e = getattr(s.sp, 'enabled', False)
         m = by in s.bad
         d = by is None
-        # Buttons
         sx = w*0.2
         mx = sx*0.98
         z -= sx
@@ -197,13 +183,11 @@ class PlugTools(TAB):
             call=s._load,
             disabled=d
         )
-        # Separator
         s.button(
             '',
             pos=(z-(w*0.006), 5),
             size=(2, 90)
         )
-        # Plugin info
         sx = w*0.1
         z -= sx
         az = z+sx/2.23
@@ -229,24 +213,21 @@ class PlugTools(TAB):
             pos=(az, 20),
             scale=1 if tw < mx else mx/tw,
         )
-        # Separator
         s.button(
             '',
             pos=(z-(w*0.0075), 5),
             size=(2, 90)
         )
-        # Next
         sx = w*0.03
         mx = sx*0.6
         z -= sx
         s.button(
-            cs(sc.RIGHT_ARROW),
+            sc.RIGHT_ARROW.value,
             pos=(z, 5),
             size=(mx, 90),
             call=s.next,
-            disabled=(s.i+1)*10 > len(s.bys)
+            disabled=(s.i+1)*10 >= len(s.bys)
         )
-        # Plugins
         sx = w*0.645/5
         mx = sx*0.99
         zx = mx*0.9
@@ -263,15 +244,14 @@ class PlugTools(TAB):
                     size=(mx, 43),
                     pos=(z+sx*i, 50-45*j),
                     label_scale=1 if tw < zx else zx/tw,
-                    call=Call(s.hl, t),
+                    call=CallPartial(s.hl, t),
                     style=[['blue', 'blue_bright'], ['purple', 'purple_bright']][t in s.bad][t == by]
                 )
-        # Prev
         sx = w*0.03
         mx = sx*0.6
         z -= sx*0.7
         s.button(
-            cs(sc.LEFT_ARROW),
+            sc.LEFT_ARROW.value,
             pos=(z, 5),
             size=(mx, 90),
             call=s.prev,
@@ -279,7 +259,6 @@ class PlugTools(TAB):
         )
         if s.height <= 100:
             return
-        # Expanded logs
         t = s.logs
         h = 25
         pos = (x+10, s.height)
@@ -352,22 +331,19 @@ class PlugTools(TAB):
             s.mem[_] = MT(_)
         p = app.plugins
         if s.e:
-            if hasattr(s.sp, 'plugin'):
-                o = s.sp.plugin
+            o = getattr(s.sp, 'plugin', None)
+            if o is not None:
+                getattr(o, 'post_reload', lambda: 0)()
                 if o in p.active_plugins:
                     p.active_plugins.remove(o)
-                del s.sp.plugin
+                s.sp.plugin = None
             collect()
-            try:
-                m = reload(modules[NAM(_, 0)])
-            except KeyError:
-                gs('block').play()
-                push(f"{s.by} is malformed!\nAre you sure there's no errors?", color=(1, 1, 0))
-                return (False, 0)
-            except Exception as ex:
-                return (ex, ERR())
-        else:
-            m = __import__(NAM(_, 0))
+        invalidate_caches()
+        n = NAM(_, 0)
+        try:
+            m = reload(modules[n]) if n in modules else __import__(n)
+        except Exception as ex:
+            return (ex, ERR())
         try:
             cls = getattr(m, _.split('.', 1)[1])
         except Exception as ex:
@@ -377,7 +353,7 @@ class PlugTools(TAB):
         except Exception as ex:
             return (ex, ERR())
         try:
-            ins.on_app_running()
+            (getattr(ins, 'on_reload', 0) or ins.on_app_running)()
         except Exception as ex:
             return (ex, ERR())
         s.sp = PluginSpec(class_path=_, loadable=True)
@@ -385,10 +361,11 @@ class PlugTools(TAB):
         s.sp.plugin = ins
         p.plugin_specs[_] = s.sp
         p.active_plugins.append(ins)
+        app.config.commit()
         return (0, 0)
 
     def metadata(s):
-        f = PAT(s.sp.class_path)
+        f = PAT(s.by)
         info = []
         if exists(f):
             info.append(f'File Path: {f}')
@@ -397,14 +374,13 @@ class PlugTools(TAB):
             try:
                 with open(f, 'r', encoding='utf-8', errors='ignore') as file:
                     lines = file.readlines()
-                    content = "".join(lines)  # Read entire content for AST parsing and char count
+                    content = "".join(lines)
                     line_count = len(lines)
                     char_count = len(content)
 
                     info.append(f"Line Count: {line_count}")
                     info.append(f"Character Count: {char_count}")
 
-                    # Python specific programmatic analysis
                     function_count = 0
                     class_count = 0
                     import_statement_count = 0
@@ -412,15 +388,14 @@ class PlugTools(TAB):
                     blank_lines = 0
 
                     try:
-                        tree = parse(content)  # Use parse directly
-                        for node in walk(tree):  # Use walk directly
-                            if isinstance(node, FunctionDef):  # Use FunctionDef directly
+                        tree = parse(content)
+                        for node in walk(tree):
+                            if isinstance(node, FunctionDef):
                                 function_count += 1
-                            elif isinstance(node, ClassDef):  # Use ClassDef directly
+                            elif isinstance(node, ClassDef):
                                 class_count += 1
-                            elif isinstance(node, (Import, ImportFrom)):  # Use Import, ImportFrom directly
+                            elif isinstance(node, (Import, ImportFrom)):
                                 import_statement_count += 1
-                        # Iterate through physical lines for comments and blank lines
                         for line in lines:
                             stripped_line = line.strip()
                             if not stripped_line:
@@ -463,7 +438,7 @@ class PlugTools(TAB):
         s.request_refresh()
 
 
-def MT(_): return stat(PAT(_))
+def MT(_): return (stat(PAT(_)).st_mtime_ns, stat(PAT(_)).st_size)
 def GSW(s): return sw(s, suppress_warning=True)
 
 
@@ -476,18 +451,16 @@ def META(): return app.meta.scanresults.exports_by_name('babase.Plugin')
 
 
 def look():
-    python_files = []
+    found = set()
     try:
         with scandir(ROOT) as entries:
             for entry in entries:
                 if entry.is_file() and entry.name.endswith(".py"):
                     if access(entry.path, R_OK):
-                        python_files.append(entry.path)
-    except FileNotFoundError:
+                        found.add((entry.path, entry.stat().st_mtime_ns))
+    except (FileNotFoundError, PermissionError):
         pass
-    except PermissionError:
-        pass
-    return python_files
+    return found
 
 
 def kang(file_path):
@@ -528,5 +501,8 @@ class byBordd(Plugin):
         N = C.__name__
         E = ENT(N, C)
         I = app.devconsole
+        old = I._tab_instances.get(N)
+        if old is not None:
+            old.spy = lambda: None
         I.tabs = [_ for _ in I.tabs if _.name != N]+[E]
         I._tab_instances[N] = E.factory()

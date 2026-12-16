@@ -3,7 +3,7 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-Replay v4.0.0 - Simple replay player
+Replay v4.0.1 - Simple replay player
 
 Adds a Replay tab to the watch window and a Replay button to the pause menu.
 
@@ -47,10 +47,10 @@ plugman = dict(
             "github": "BroBordd"
         },
     ],
-    version='4.0.0',
+    version='4.0.1',
 )
 
-VER = '4.0.0'
+VER = '4.0.1'
 
 
 SEEK_KEY = 'replayseek'
@@ -1885,6 +1885,22 @@ class View:
         )
 
 
+def _unpatch(fn, name, var, seen=None):
+    seen = set() if seen is None else seen
+    code = getattr(fn, '__code__', None)
+    if code is None or fn in seen:
+        return fn
+    seen.add(fn)
+    cells = dict(zip(code.co_freevars, fn.__closure__ or ()))
+    if code.co_name == name and var in cells:
+        return _unpatch(cells[var].cell_contents, name, var, seen)
+    for cell in cells.values():
+        inner = cell.cell_contents
+        if hasattr(inner, '__code__'):
+            cell.cell_contents = _unpatch(inner, name, var, seen)
+    return fn
+
+
 def open_watch(*_):
     from bauiv1lib.watch import WatchWindow
     window = bui.app.ui_v1.get_main_window()
@@ -1908,14 +1924,15 @@ class byBordd(Plugin):
 
         entries = InGameMenuWindow._get_custom_menu_entries
         InGameMenuWindow._get_custom_menu_entries = lambda window: [
-            *entries(window),
+            *(e for e in entries(window) if e.get('label') != 'Replay'),
             {'label': 'Replay', 'call': open_watch, 'resume_on_call': False}
         ]
 
-        row_init = TabRow.__init__
+        row_init = _unpatch(TabRow.__init__, 'tab_row_init', 'row_init')
 
         def tab_row_init(row, parent, tabdefs, pos, size, **kwargs):
             if tabdefs and tabdefs[0][0] == WatchWindow.TabID.MY_REPLAYS:
+                tabdefs = [t for t in tabdefs if t[1] != 'Replay']
                 width = size[0] / len(tabdefs) * (len(tabdefs) + 1)
                 pos = (pos[0] - (width - size[0]) * 0.5, pos[1])
                 size = (width, size[1])
@@ -1924,7 +1941,7 @@ class byBordd(Plugin):
 
         TabRow.__init__ = tab_row_init
 
-        set_tab = WatchWindow._set_tab
+        set_tab = _unpatch(WatchWindow._set_tab, 'watch_set_tab', 'set_tab')
 
         def watch_set_tab(window, tab_id):
             previous = window._current_tab
@@ -1934,7 +1951,9 @@ class byBordd(Plugin):
 
         WatchWindow._set_tab = watch_set_tab
 
-        watch_init = WatchWindow.__init__
+        watch_init = _unpatch(
+            WatchWindow.__init__, 'watch_init_tab', 'watch_init'
+        )
 
         def watch_init_tab(window, *args, **kwargs):
             wanted = bui.app.config.get('Watch Tab') == TabId.value
