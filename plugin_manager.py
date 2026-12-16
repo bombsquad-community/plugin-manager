@@ -7,8 +7,10 @@
 import logging
 import urllib.error
 import urllib.request
+import urllib.parse
 import http.client
 import socket
+import ipaddress
 import selectors
 import errno
 import time
@@ -140,9 +142,9 @@ class Setting(StrEnum):
     AUTO_UPDATE_PLUGINS = "Auto Update Plugins", True
     AUTO_ENABLE_PLUGINS = "Auto Enable Plugins After Installation", True
     NOTIFY_NEW_PLUGINS = "Notify New Plugins", True
-    # Turns Network.DNSBlockWorkaround on. Off unless the player turns it
-    # on, since it only helps on networks that block GitHub.
-    DNS_BLOCK_WORKAROUND = "DNS Block Workaround", False
+    # Sets Network.use_dns_over_https. Off unless the player turns it on;
+    # it's for networks whose DNS blocks or misdirects GitHub.
+    DNS_OVER_HTTPS = "Use DNS over HTTPS", False
 
 
 # Consecutive failed self-updates (kept in the config) before the player
@@ -321,6 +323,21 @@ class Network:
     # fatal error once a shutdown task passes 12.
     SHUTDOWN_GRACE = 5
 
+    # Whether hosts are looked up with DNS over HTTPS (see
+    # _resolve_over_https()) rather than the system resolver. Set from
+    # Setting.DNS_OVER_HTTPS at launch and when the settings are saved.
+    use_dns_over_https = False
+    _DOH_SERVER = "dns.google"
+    # Google's JSON API for DNS over HTTPS.
+    _DOH_URL = "https://dns.google/resolve?name={name}&type={type}"
+    # dns.google's published addresses, dialled directly so that no part
+    # of a lookup goes through the system resolver. TLS still checks the
+    # certificate against dns.google.
+    _DOH_SERVER_ADDRESSES = ("8.8.8.8", "8.8.4.4",
+                             "2001:4860:4860::8888", "2001:4860:4860::8844")
+    # Host -> (addresses, time.monotonic() they expire at).
+    _doh_cache = {}
+
     # babase.app.threadpool (aka `pool`, also wired up as the asyncio loop's
     # default executor) is reserved for short parallel work and warns/starves
     # on long-running tasks. Network requests routinely run past that, so
@@ -478,8 +495,7 @@ class Network:
         if not isinstance(timeout, (int, float)):
             # socket._GLOBAL_DEFAULT_TIMEOUT, when no timeout was given.
             timeout = cls.REQUEST_TIMEOUT
-        # Looked up on the module at call time, so DNSBlockWorkaround applies.
-        addrinfos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        addrinfos = cls._getaddrinfo(host, port)
         by_family = {}
         for addrinfo in addrinfos:
             by_family.setdefault(addrinfo[0], []).append(addrinfo)
@@ -575,150 +591,65 @@ class Network:
     # build_opener() keeps its other default handlers (proxies, redirects).
     _opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
 
-    class DNSBlockWorkaround:
+    @classmethod
+    def _getaddrinfo(cls, host, port):
+        """socket.getaddrinfo() for _create_connection().
+
+        With use_dns_over_https, `host` is looked up over HTTPS, falling
+        back to the system resolver if that fails, so turning it on never
+        leaves the plugin manager worse off than it was.
         """
-        Some ISPs put a DNS block on domains that are needed for plugin manager to
-        work properly. This class stores methods to workaround such blocks by adding
-        dns.google as a fallback.
-
-        Such as Jio, a pretty popular ISP in India has a DNS block on
-        raw.githubusercontent.com (sigh..).
-
-        References:
-          * https://github.com/orgs/community/discussions/42655
-
-        Usage:
-        -----
-        >>> import urllib.request
-        >>> import socket
-        >>> import json
-        >>> Network.DNSBlockWorkaround.apply()
-        >>> response = urllib.request.urlopen("https://dnsblockeddomain.com/path/to/resource/")
-        """
-
-        # Hostnames worth second-guessing the system resolver on. Keeping this
-        # explicit is what lets apply() patch a process-global function safely:
-        # every other name the game looks up takes a set membership test and is
-        # then handed straight to the original resolver.
-        _blockable_hosts = frozenset(("raw.githubusercontent.com",))
-
-        # Maps a hostname to the addresses to dial for it, or to None when the
-        # host resolves normally and needs no workaround at all. Only populated
-        # for hosts we've already checked, so the check happens once per session.
-        _resolution_cache = {}
-
-        _original_getaddrinfo = None
-
-        @classmethod
-        def set_enabled(cls, enabled):
-            """apply() or remove(), following Setting.DNS_BLOCK_WORKAROUND."""
-            if enabled:
-                cls.apply()
-            else:
-                cls.remove()
-
-        @classmethod
-        def remove(cls):
-            """Put the stock socket.getaddrinfo() back."""
-            if cls._original_getaddrinfo is None:
-                return
-            # Bound methods compare equal when they wrap the same function. If
-            # something has wrapped ours since, unwrapping would drop theirs,
-            # so ours stays in place and passes every lookup through instead.
-            if socket.getaddrinfo == cls._getaddrinfo:
-                socket.getaddrinfo = cls._original_getaddrinfo
-                cls._original_getaddrinfo = None
-            cls._enabled = False
-
-        _enabled = False
-
-        @classmethod
-        def apply(cls):
-            """Correct socket.getaddrinfo() instead of rebuilding the HTTP stack.
-
-            The block only ever corrupts one thing, the answer the resolver
-            hands back, so that is the only thing worth replacing. Fixing it
-            here leaves urllib, http.client and ssl completely stock:
-            socket.create_connection() still does its own address walking,
-            IPv6 handling and error aggregation, and TLS still verifies
-            against the hostname rather than whatever address we dialed.
-            """
-            cls._enabled = True
-            if cls._original_getaddrinfo is not None:
-                # Already applied. Patching again would nest the wrapper.
-                return
-            cls._original_getaddrinfo = staticmethod(socket.getaddrinfo)
-            socket.getaddrinfo = cls._getaddrinfo
-
-        @classmethod
-        def _getaddrinfo(cls, host, port, family=0, type=0, proto=0, flags=0):
-            # Signature and argument names mirror socket.getaddrinfo(), which
-            # callers pass both positionally and by keyword.
-            if cls._enabled and host in cls._blockable_hosts:
-                addresses = cls._addresses_to_dial(host)
-                if addresses is not None:
-                    # Re-resolving each literal address is just parsing; it
-                    # builds the 5-tuples callers expect without a lookup.
-                    return [
-                        addrinfo
+        if cls.use_dns_over_https:
+            addresses = cls._resolve_over_https(host)
+            if addresses:
+                # getaddrinfo() of a literal address only parses it.
+                return [addrinfo
                         for address in addresses
-                        for addrinfo in cls._original_getaddrinfo(
-                            address, port, family, type, proto, flags)
-                    ]
-            return cls._original_getaddrinfo(host, port, family, type, proto, flags)
+                        for addrinfo in socket.getaddrinfo(
+                            address, port, 0, socket.SOCK_STREAM)]
+        return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
 
-        @classmethod
-        def _resolve_using_google_dns(cls, hostname):
-            response = Network.urlopen(f"https://dns.google/resolve?name={hostname}")
-            response = response.read()
-            response = json.loads(response)
-            # Answers can include CNAME records (type 5) alongside the A (1) and
-            # AAAA (28) records; only the latter are dialable.
-            return [answer["data"] for answer in response.get("Answer", ())
-                    if answer.get("type") in (1, 28)]
+    @classmethod
+    def _resolve_over_https(cls, host):
+        """`host`'s IPv4 and IPv6 addresses from dns.google, or None.
 
-        @classmethod
-        def _resolve_using_system_dns(cls, hostname):
-            resolved_host = socket.gethostbyname(hostname)
-            return resolved_host
+        Answers are kept for as long as their TTL says. Runs on a network
+        worker, as part of connecting.
+        """
+        if host == cls._DOH_SERVER:
+            return cls._DOH_SERVER_ADDRESSES
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            # Already an address.
+            return None
+        cached = cls._doh_cache.get(host)
+        if cached is not None and cached[1] > time.monotonic():
+            return cached[0]
 
-        @classmethod
-        def _addresses_to_dial(cls, hostname):
-            """Addresses to substitute for `hostname`, or None to leave it alone.
-
-            Returning None is the common case and means the system resolver's
-            answer stands. Note that both branches yield *every* usable address
-            rather than one: socket.create_connection() walks the list until
-            something answers, and raw.githubusercontent.com publishes four A
-            records whose edge nodes are not all reachable from every network,
-            so collapsing to a single address would fail a share of requests
-            outright.
-            """
-            if hostname in cls._resolution_cache:
-                return cls._resolution_cache[hostname]
-
+        addresses = []
+        ttl = None
+        for record_type in (1, 28):  # A, AAAA
+            url = cls._DOH_URL.format(name=urllib.parse.quote(host), type=record_type)
             try:
-                resolved_host_by_system_dns = cls._resolve_using_system_dns(hostname)
-            except socket.gaierror:
-                # A block that answers with NXDOMAIN rather than a bogus address.
-                addresses = cls._resolve_using_google_dns(hostname) or None
-            else:
-                if cls._is_blocked(hostname, resolved_host_by_system_dns):
-                    addresses = cls._resolve_using_google_dns(hostname) or None
-                else:
-                    addresses = None
-
-            cls._resolution_cache[hostname] = addresses
-            return addresses
-
-        @classmethod
-        def _is_blocked(cls, hostname, address):
-            is_blocked = False
-            if hostname == "raw.githubusercontent.com":
-                # Jio's DNS server may be blocking it.
-                is_blocked = address.startswith("49.44.")
-
-            return is_blocked
+                with cls.urlopen(url) as response:
+                    answer = json.loads(response.read())
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                # URLError and timeouts are OSErrors; ValueError is bad JSON.
+                logger.warning("DNS over HTTPS lookup of %s failed: %s", host, e)
+                continue
+            # An answer can include CNAME records (type 5) on the way.
+            for record in answer.get("Answer", ()):
+                if record.get("type") == record_type:
+                    addresses.append(record["data"])
+                    record_ttl = record.get("TTL", 300)
+                    ttl = record_ttl if ttl is None else min(ttl, record_ttl)
+        if not addresses:
+            return None
+        cls._doh_cache[host] = (addresses, time.monotonic() + max(ttl, 30))
+        return addresses
 
 
 def partial_format(string_template, **kwargs):
@@ -3963,7 +3894,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
     def save_settings_button(self):
         _plugman_config()[ConfigKey.SETTINGS] = self.settings.copy()
         babase.app.config.commit()
-        Network.DNSBlockWorkaround.set_enabled(self.settings[Setting.DNS_BLOCK_WORKAROUND])
+        Network.use_dns_over_https = self.settings[Setting.DNS_OVER_HTTPS]
         bui.getsound('gunCocking').play()
         self.main_window_back()
 
@@ -4318,13 +4249,12 @@ class EntryPoint(babase.Plugin):
     def on_app_running(self) -> None:
         """Called when the app is being launched."""
         # Self-update first, so nothing optional below can keep the
-        # plugin manager from fetching a release that fixes it. The DNS
-        # workaround is plain Python and has to be in place before the
-        # first request. setup_config() hasn't run yet, so the setting may
-        # not be in the config.
+        # plugin manager from fetching a release that fixes it. DNS over
+        # HTTPS has to be set before the first request. setup_config()
+        # hasn't run yet, so the setting may not be in the config.
         settings = babase.app.config.get(CONFIG_KEY, {}).get(ConfigKey.SETTINGS, {})
-        Network.DNSBlockWorkaround.set_enabled(settings.get(
-            Setting.DNS_BLOCK_WORKAROUND, Setting.DNS_BLOCK_WORKAROUND.default))
+        Network.use_dns_over_https = settings.get(
+            Setting.DNS_OVER_HTTPS, Setting.DNS_OVER_HTTPS.default)
         loop.create_task(StartupTasks().execute())
 
         # Then the optional pieces, each on its own so one breaking (an
