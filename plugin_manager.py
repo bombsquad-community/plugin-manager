@@ -180,6 +180,20 @@ def _remove_popup(popup):
         pass
 
 
+def _close_open_popups():
+    """Close the popups open over a main window that is going away.
+
+    A main window is recreated when navigating back to it or when the UI
+    scale changes, and popups left over the old one would outlive it
+    (see PR #390).
+    """
+    for pup in open_popups:
+        try:
+            bui.containerwidget(edit=pup._root_widget, transition='out_scale')
+        except Exception:
+            pass
+
+
 def _runs_on_this_build(info):
     """Whether this game can run the release an index/catalog entry describes.
 
@@ -3093,13 +3107,7 @@ class PluginManagerWindow(bui.MainWindow):
     @override
     def get_main_window_state(self) -> bui.MainWindowState:
         # Support recreating our window for back/refresh purposes.
-        # Close all open popups if ui changes.
-        # check pr #390 for more info.
-        for pup in open_popups:
-            try:
-                bui.containerwidget(edit=pup._root_widget, transition='out_scale')
-            except:
-                pass
+        _close_open_popups()
         cls = type(self)
         return bui.BasicMainWindowState(
             create_call=lambda transition, origin_widget: cls(
@@ -3280,10 +3288,9 @@ class PluginManagerWindow(bui.MainWindow):
         )
         bui.buttonwidget(
             controller_button,
-            on_activate_call=babase.CallPartial(
-                PluginManagerSettingsWindow,
-                self.plugin_manager,
-                controller_button
+            on_activate_call=lambda: self.main_window_replace(
+                lambda: PluginManagerSettingsWindow(
+                    self.plugin_manager, origin_widget=controller_button)
             )
         )
         bui.imagewidget(
@@ -3549,16 +3556,23 @@ class PluginManagerWindow(bui.MainWindow):
         return plugins
 
 
-class PluginManagerSettingsWindow(popup.PopupWindow):
-    def __init__(self, plugin_manager, origin_widget):
+class PluginManagerSettingsWindow(bui.MainWindow):
+    """The plugin manager's settings, opened from its main window.
+
+    Toggles take effect when saved; leaving any other way (the back
+    button, or escape) discards them.
+    """
+
+    def __init__(
+        self,
+        plugin_manager,
+        transition: str | None = "in_right",
+        origin_widget: bui.Widget | None = None,
+    ):
         self._plugin_manager = plugin_manager
-        self.scale_origin = origin_widget.get_screen_space_center()
         self.settings = _plugman_config()[ConfigKey.SETTINGS].copy()
         self._update_button = None
-        loop.create_task(self.draw_ui())
 
-    async def draw_ui(self):
-        b_text_color = (0.8, 0.8, 0.85)
         s = _by_scale(1.25, 1.27, 1.3)
         text_scale = 0.7 * s
         settings_row = 34 * text_scale
@@ -3572,6 +3586,56 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         # Sources button doesn't sit on it. Everything else is laid out from
         # `height` as before and keeps its distance from the bottom.
         title_band = 30
+        # draw_ui() lays the rest out from these.
+        self._layout = (s, text_scale, settings_row, extra_rows, width, height, title_band)
+
+        if origin_widget:
+            transition = "in_scale"
+        super().__init__(
+            root_widget=bui.containerwidget(
+                size=(width, height + title_band),
+                toolbar_visibility="menu_minimal",
+                scale=_by_scale(2.1, 1.5, 1.0),
+            ),
+            transition=transition,
+            origin_widget=origin_widget,
+        )
+
+        # As in PluginManagerWindow: at small scale the toolbar has the back
+        # button.
+        if _uiscale() is bui.UIScale.SMALL:
+            self._back_button = None
+            bui.containerwidget(edit=self._root_widget, on_cancel_call=self.main_window_back)
+        else:
+            title_y = (height - extra_rows) * 0.9 + extra_rows + title_band
+            self._back_button = bui.buttonwidget(
+                parent=self._root_widget,
+                position=(12, title_y - 24),
+                size=(60, 60),
+                scale=0.8,
+                label=_charstr(babase.SpecialChar.BACK),
+                button_type='backSmall',
+                on_activate_call=self.main_window_back,
+            )
+            bui.containerwidget(edit=self._root_widget, cancel_button=self._back_button)
+
+        loop.create_task(self.draw_ui())
+
+    @override
+    def get_main_window_state(self) -> bui.MainWindowState:
+        # Support recreating our window for back/refresh purposes.
+        _close_open_popups()
+        cls = type(self)
+        plugin_manager = self._plugin_manager
+        return bui.BasicMainWindowState(
+            create_call=lambda transition, origin_widget: cls(
+                plugin_manager, transition=transition, origin_widget=origin_widget
+            )
+        )
+
+    async def draw_ui(self):
+        s, text_scale, settings_row, extra_rows, width, height, title_band = self._layout
+        b_text_color = (0.8, 0.8, 0.85)
         color = (0.9, 0.9, 0.9)
 
         # Subtracting the default bluish-purple color from the texture, so it's as close
@@ -3579,17 +3643,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         discord_fg_color = (10 - 0.32, 10 - 0.39, 10 - 0.96)
         discord_bg_color = (0.525, 0.595, 1.458)
         github_bg_color = (0.23, 0.23, 0.23)
-        transition = 'in_scale'
         button_size = (32 * s, 32 * s)
-        # index = await self._plugin_manager.get_index()
-        self._root_widget = bui.containerwidget(
-            size=(width, height + title_band),
-            on_outside_click_call=self._ok,
-            transition=transition,
-            scale=_by_scale(2.1, 1.5, 1.0),
-            scale_origin_stack_offset=self.scale_origin
-        )
-        _add_popup(self)
         pos = (height - extra_rows) * 0.9 + extra_rows
         setting_title = "Settings"
         bui.textwidget(
@@ -3712,6 +3766,9 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             plugin_manager_update_available = await self._plugin_manager.get_update_details()
         except urllib.error.URLError:
             plugin_manager_update_available = False
+        if not self._root_widget.exists():
+            # The player left during the update check.
+            return
         discord_width = (width * 0.20) if plugin_manager_update_available else (width * 0.31)
         self.discord_button = bui.buttonwidget(
             parent=self._root_widget,
@@ -3763,12 +3820,13 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             draw_controller=self.github_button
         )
 
-        bui.containerwidget(edit=self._root_widget, on_cancel_call=self._ok)
-
         try:
             plugin_manager_update_available = await self._plugin_manager.get_update_details()
         except urllib.error.URLError:
             plugin_manager_update_available = False
+        if not self._root_widget.exists():
+            # The player left during the update check.
+            return
         if plugin_manager_update_available:
             text_color = (0.75, 0.2, 0.2)
             button_size = (95 * s, 32 * s)
@@ -3870,8 +3928,8 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         _plugman_config()[ConfigKey.SETTINGS] = self.settings.copy()
         babase.app.config.commit()
         Network.DNSBlockWorkaround.set_enabled(self.settings[Setting.DNS_BLOCK_WORKAROUND])
-        self._ok()
         bui.getsound('gunCocking').play()
+        self.main_window_back()
 
     async def update(self, to_version=None, commit_sha=None):
         try:
@@ -3888,11 +3946,6 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                 text='Update Applied!\nRestart game to reload changes.'
             )
             self._update_button.delete()
-
-    def _ok(self) -> None:
-        bui.getsound('swish').play()
-        _remove_popup(self)
-        bui.containerwidget(edit=self._root_widget, transition='out_scale')
 
 
 _PLUGMAN_ACTION = "plugin_manager"

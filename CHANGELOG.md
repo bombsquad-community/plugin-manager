@@ -14,6 +14,8 @@
   block raw.githubusercontent.com, is now off by default. If the plugin
   list doesn't load on such a network, turn on "DNS Block Workaround"
   in the plugin manager's settings
+- Settings opens as a window of its own, with a back button, instead
+  of a popup over the plugin list
 
 ### 1.2.4 (15-12-2026)
 
