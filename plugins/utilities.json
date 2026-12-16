@@ -255,6 +255,7 @@
         }
       ],
       "versions": {
+        "1.5.2": null,
         "1.5.1": {
           "api_version": 9,
           "min_engine_build": 0,
@@ -342,6 +343,7 @@
         }
       ],
       "versions": {
+        "4.0.1": null,
         "4.0.0": {
           "api_version": 9,
           "min_engine_build": 0,

@@ -72,60 +72,69 @@ plugman = dict(
     plugin_name="plugtools",
     description="Live Plugin Action. Beta. Adds a dev console tab for plugin management. For full features, read the first lines in the py file, or look in the source.",
     external_url="https://brobordd.github.io/byBordd",
-    authors=[        {"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
-    ],
+    authors=[{"name": "BrotherBoard", "email": "brobordd@gmail.com", "discord": "BrotherBoard", "github": "BroBordd"},
+             ],
     version="1.5.2",
 )
 
+
 class PlugTools(TAB):
     KEY = 'PT_BY'
+
     def __init__(s):
         s.bys = [_ for _ in META() if isfile(PAT(_))]
         s.bad = []
         s.logs = 'No errors'
-        s.mem = {_:MT(_) for _ in s.bys}
+        s.mem = {_: MT(_) for _ in s.bys}
         s.eye = look()
         s.e = False
         s.spy()
+
     def spy(s):
-        teck(0.1,s.spy)
+        teck(0.1, s.spy)
         b = 0
         for _ in s.bys.copy():
             if not exists(PAT(_)):
                 s.bys.remove(_)
-                s.mem.pop(_,None)
-                if _ in s.bad: s.bad.remove(_)
-                push(f'Plugin {_} suddenly disappeared!\\nAnd so, was removed from list.',color=(1,1,0))
+                s.mem.pop(_, None)
+                if _ in s.bad:
+                    s.bad.remove(_)
+                push(
+                    f'Plugin {_} suddenly disappeared!\\nAnd so, was removed from list.', color=(1, 1, 0))
                 gs('block').play()
-                if s.hl() == _: app.config[s.KEY] = None
+                if s.hl() == _:
+                    app.config[s.KEY] = None
                 b = 1
                 p = app.plugins
-                sp = p.plugin_specs.pop(_,None)
-                o = getattr(sp,'plugin',None)
+                sp = p.plugin_specs.pop(_, None)
+                o = getattr(sp, 'plugin', None)
                 if o in p.active_plugins:
                     p.active_plugins.remove(o)
-                if sp is not None: sp.plugin = None
-                modules.pop(NAM(_,0),None)
+                if sp is not None:
+                    sp.plugin = None
+                modules.pop(NAM(_, 0), None)
                 collect()
                 continue
             if MT(_) != s.mem[_] and _ not in s.bad:
                 s.bad.append(_)
-                push(f'Plugin {_} was modified!\\nSee if you want to take action.',color=(1,1,0))
+                push(f'Plugin {_} was modified!\\nSee if you want to take action.', color=(1, 1, 0))
                 gs('dingSmall').play()
                 b = 1
-        if hasattr(s,'sp'):
-            e = getattr(s.sp,'enabled',False)
+        if hasattr(s, 'sp'):
+            e = getattr(s.sp, 'enabled', False)
             if e != s.e:
                 s.e = e
                 b = 1
         eye = look()
         nu = []
         for dd in eye - s.eye:
-            try: _ = kang(dd[0])
+            try:
+                _ = kang(dd[0])
             except Exception:
                 eye.discard(dd)
                 continue
-            if _ is None or _ in s.bys: continue
+            if _ is None or _ in s.bys:
+                continue
             nu.append(_)
             s.bys.append(_)
             s.mem[_] = 0
@@ -134,23 +143,27 @@ class PlugTools(TAB):
         s.eye = eye
         if nu:
             l = len(nu)
-            push(f"Found {l} new plugin{['s',''][l==1]}:\n{', '.join(nu)}\nSee what to do with {['it','them'][l!=1]}",color=(1,1,0))
+            push(f"Found {l} new plugin{['s', ''][l == 1]}:\n{', '.join(nu)}\nSee what to do with {['it', 'them'][l != 1]}", color=(
+                1, 1, 0))
             gs('dingSmallHigh').play()
         if b:
-            try: s.request_refresh()
-            except RuntimeError: pass
+            try:
+                s.request_refresh()
+            except RuntimeError:
+                pass
+
     @override
     def refresh(s):
         by = s.hl()
         if by not in s.bys:
             by = None
         s.by = by
-        s.sp = app.plugins.plugin_specs.get(by,0) if by else 0
-        s.i = min(getattr(s,'i',0 if by is None else s.bys.index(by)//10),max(len(s.bys)-1,0)//10)
+        s.sp = app.plugins.plugin_specs.get(by, 0) if by else 0
+        s.i = min(getattr(s, 'i', 0 if by is None else s.bys.index(by)//10), max(len(s.bys)-1, 0)//10)
         w = s.width
         x = -w/2
         z = x+w
-        e = s.e = getattr(s.sp,'enabled',False)
+        e = s.e = getattr(s.sp, 'enabled', False)
         m = by in s.bad
         d = by is None
         sx = w*0.2
@@ -158,22 +171,22 @@ class PlugTools(TAB):
         z -= sx
         s.button(
             'Metadata',
-            pos=(z,50),
-            size=(mx,43),
+            pos=(z, 50),
+            size=(mx, 43),
             call=s.metadata,
             disabled=d
         )
         s.button(
-            ['Load','Reload'][e],
-            pos=(z,5),
-            size=(mx,43),
+            ['Load', 'Reload'][e],
+            pos=(z, 5),
+            size=(mx, 43),
             call=s._load,
             disabled=d
         )
         s.button(
             '',
-            pos=(z-(w*0.006),5),
-            size=(2,90)
+            pos=(z-(w*0.006), 5),
+            size=(2, 90)
         )
         sx = w*0.1
         z -= sx
@@ -183,35 +196,35 @@ class PlugTools(TAB):
         mx = sx*0.9
         s.text(
             t,
-            pos=(az,80),
-            scale=1 if tw<mx else mx/tw,
+            pos=(az, 80),
+            scale=1 if tw < mx else mx/tw,
         )
-        t = 'State' if d else ['Disabled','Enabled'][e]
+        t = 'State' if d else ['Disabled', 'Enabled'][e]
         tw = GSW(t)
         s.text(
             t,
-            pos=(az,50),
-            scale=1 if tw<mx else mx/tw,
+            pos=(az, 50),
+            scale=1 if tw < mx else mx/tw,
         )
-        t = 'Purity' if d else ['Original','Modified'][m]
+        t = 'Purity' if d else ['Original', 'Modified'][m]
         tw = GSW(t)
         s.text(
             t,
-            pos=(az,20),
-            scale=1 if tw<mx else mx/tw,
+            pos=(az, 20),
+            scale=1 if tw < mx else mx/tw,
         )
         s.button(
             '',
-            pos=(z-(w*0.0075),5),
-            size=(2,90)
+            pos=(z-(w*0.0075), 5),
+            size=(2, 90)
         )
         sx = w*0.03
         mx = sx*0.6
         z -= sx
         s.button(
             sc.RIGHT_ARROW.value,
-            pos=(z,5),
-            size=(mx,90),
+            pos=(z, 5),
+            size=(mx, 90),
             call=s.next,
             disabled=(s.i+1)*10 >= len(s.bys)
         )
@@ -222,47 +235,51 @@ class PlugTools(TAB):
         for i in range(5):
             for j in range(2):
                 k = j*5+i+s.i*10
-                if k >= len(s.bys): break
+                if k >= len(s.bys):
+                    break
                 t = s.bys[k]
                 tw = GSW(t)
                 s.button(
                     t,
-                    size=(mx,43),
-                    pos=(z+sx*i,50-45*j),
-                    label_scale=1 if tw<zx else zx/tw,
-                    call=CallPartial(s.hl,t),
-                    style=[['blue','blue_bright'],['purple','purple_bright']][t in s.bad][t==by]
+                    size=(mx, 43),
+                    pos=(z+sx*i, 50-45*j),
+                    label_scale=1 if tw < zx else zx/tw,
+                    call=CallPartial(s.hl, t),
+                    style=[['blue', 'blue_bright'], ['purple', 'purple_bright']][t in s.bad][t == by]
                 )
         sx = w*0.03
         mx = sx*0.6
         z -= sx*0.7
         s.button(
             sc.LEFT_ARROW.value,
-            pos=(z,5),
-            size=(mx,90),
+            pos=(z, 5),
+            size=(mx, 90),
             call=s.prev,
-            disabled=s.i==0
+            disabled=s.i == 0
         )
-        if s.height <= 100: return
+        if s.height <= 100:
+            return
         t = s.logs
         h = 25
-        pos = (x+10,s.height)
+        pos = (x+10, s.height)
         z = len(t)
         p = list(pos)
-        m = max(t.replace('\\n','') or [''],key=GSW)
+        m = max(t.replace('\\n', '') or [''], key=GSW)
         l = GSW(str(m))/1.2
         ln = t.split('\\n')
-        mm = max(ln,key=GSW)
+        mm = max(ln, key=GSW)
         sk = 0.8
         ml = (s.height-100) * 0.04
         ww = (l*sk)*len(mm)
-        sk = sk if ww<s.width else (s.width*0.98/ww)*sk
+        sk = sk if ww < s.width else (s.width*0.98/ww)*sk
         zz = len(ln)
-        sk = sk if zz<=ml else (ml/zz)*sk
+        sk = sk if zz <= ml else (ml/zz)*sk
         xf = 0
         for i in range(z):
-            p[0] += [l*sk,0][i==0]
-            if xf: xf = 0; continue
+            p[0] += [l*sk, 0][i == 0]
+            if xf:
+                xf = 0
+                continue
             j = t[i]
             k = t[i+1] if (i+1) < z else j
             if j == '\\' and k == 'n':
@@ -277,31 +294,36 @@ class PlugTools(TAB):
                 v_align='top',
                 scale=sk
             )
-    def hl(s,i=None):
+
+    def hl(s, i=None):
         i and deek()
         c = app.config
-        if i is None: return c.get(s.KEY,None)
+        if i is None:
+            return c.get(s.KEY, None)
         c[s.KEY] = i
         c.commit()
         s.request_refresh()
+
     def _load(s):
-        h = ['load','reload'][s.e]
-        ex,er = s.load()
+        h = ['load', 'reload'][s.e]
+        ex, er = s.load()
         if ex:
             k = f': {ex}' if str(ex).strip() else ''
             j = f'Error {h}ing {s.by}'
-            push(f'{j}{k}\nExpand dev console to see more.\nTraceback dumped to terminal too.',color=(1,0,0))
+            push(f'{j}{k}\nExpand dev console to see more.\nTraceback dumped to terminal too.', color=(1, 0, 0))
             gs('error').play()
             m = j+':\n'+er
             print('[PlugTools] '+m)
-            s.logs = m.replace('\n','\\n')
+            s.logs = m.replace('\n', '\\n')
             s.request_refresh()
             return
         s.logs = 'No errors'
-        if ex is False: return
-        push(h.title()+'ed '+s.by,color=(0,1,0))
+        if ex is False:
+            return
+        push(h.title()+'ed '+s.by, color=(0, 1, 0))
         gs('gunCocking').play()
         s.request_refresh()
+
     def load(s):
         _ = s.by
         if _ in s.bad:
@@ -309,30 +331,39 @@ class PlugTools(TAB):
             s.mem[_] = MT(_)
         p = app.plugins
         if s.e:
-            o = getattr(s.sp,'plugin',None)
+            o = getattr(s.sp, 'plugin', None)
             if o is not None:
-                getattr(o,'post_reload',lambda:0)()
+                getattr(o, 'post_reload', lambda: 0)()
                 if o in p.active_plugins:
                     p.active_plugins.remove(o)
                 s.sp.plugin = None
             collect()
         invalidate_caches()
-        n = NAM(_,0)
-        try: m = reload(modules[n]) if n in modules else __import__(n)
-        except Exception as ex: return (ex,ERR())
-        try: cls = getattr(m,_.split('.',1)[1])
-        except Exception as ex: return (ex,ERR())
-        try: ins = cls()
-        except Exception as ex: return (ex,ERR())
-        try: (getattr(ins,'on_reload',0) or ins.on_app_running)()
-        except Exception as ex: return (ex,ERR())
-        s.sp = PluginSpec(class_path=_,loadable=True)
+        n = NAM(_, 0)
+        try:
+            m = reload(modules[n]) if n in modules else __import__(n)
+        except Exception as ex:
+            return (ex, ERR())
+        try:
+            cls = getattr(m, _.split('.', 1)[1])
+        except Exception as ex:
+            return (ex, ERR())
+        try:
+            ins = cls()
+        except Exception as ex:
+            return (ex, ERR())
+        try:
+            (getattr(ins, 'on_reload', 0) or ins.on_app_running)()
+        except Exception as ex:
+            return (ex, ERR())
+        s.sp = PluginSpec(class_path=_, loadable=True)
         s.sp.enabled = True
         s.sp.plugin = ins
         p.plugin_specs[_] = s.sp
         p.active_plugins.append(ins)
         app.config.commit()
-        return (0,0)
+        return (0, 0)
+
     def metadata(s):
         f = PAT(s.by)
         info = []
@@ -395,21 +426,30 @@ class PlugTools(TAB):
             info.append("File Exists: No")
         push('\n'.join(info))
         gs('powerup01').play()
+
     def next(s):
         deek()
         s.i += 1
         s.request_refresh()
+
     def prev(s):
         deek()
         s.i -= 1
         s.request_refresh()
 
-MT = lambda _: (stat(PAT(_)).st_mtime_ns, stat(PAT(_)).st_size)
-GSW = lambda s: sw(s,suppress_warning=True)
-NAM = lambda _,py=1: _.split('.',1)[0]+['','.py'][py]
-PAT = lambda _: join(ROOT,NAM(_))
+
+def MT(_): return (stat(PAT(_)).st_mtime_ns, stat(PAT(_)).st_size)
+def GSW(s): return sw(s, suppress_warning=True)
+
+
+def NAM(_, py=1): return _.split('.', 1)[0]+['', '.py'][py]
+def PAT(_): return join(ROOT, NAM(_))
+
+
 ROOT = env()['python_directory_user']
-META = lambda: app.meta.scanresults.exports_by_name('babase.Plugin')
+def META(): return app.meta.scanresults.exports_by_name('babase.Plugin')
+
+
 def look():
     found = set()
     try:
@@ -421,6 +461,8 @@ def look():
     except (FileNotFoundError, PermissionError):
         pass
     return found
+
+
 def kang(file_path):
     with open(file_path, 'r', encoding='utf-8') as f:
         source_code = f.read()
@@ -444,18 +486,23 @@ def kang(file_path):
                        (isinstance(base, Attribute) and base.attr == 'Plugin' and isinstance(base.value, Name) and base.value.id == 'babase'):
                         return f"{filename_without_ext}.{node.name}"
     return None
-deek = lambda: gs('deek').play()
+
+
+def deek(): return gs('deek').play()
 
 # brobord collide grass
 # ba_meta require api 9
 # ba_meta export babase.Plugin
+
+
 class byBordd(Plugin):
     def __init__(s):
         C = PlugTools
         N = C.__name__
-        E = ENT(N,C)
+        E = ENT(N, C)
         I = app.devconsole
         old = I._tab_instances.get(N)
-        if old is not None: old.spy = lambda: None
+        if old is not None:
+            old.spy = lambda: None
         I.tabs = [_ for _ in I.tabs if _.name != N]+[E]
         I._tab_instances[N] = E.factory()
