@@ -27,6 +27,7 @@ import contextlib
 import concurrent.futures
 
 from dataclasses import replace
+from enum import StrEnum
 from typing import override
 from datetime import datetime
 
@@ -103,13 +104,49 @@ PLUGIN_DIRECTORY = babase.app.env.python_directory_user
 # creates and fills it in on every launch (see setup_config()).
 CONFIG_KEY = "Community Plugin Manager"
 
-# The setting that turns Network.DNSBlockWorkaround on. Off unless the player
-# turns it on, since it only helps on networks that block GitHub.
-DNS_BLOCK_WORKAROUND_SETTING = "DNS Block Workaround"
+
+class ConfigKey(StrEnum):
+    """The keys in the plugin manager's config entry.
+
+    StrEnum members are strings, so they look up and save the same as the
+    plain strings already in players' configs. Don't change the values:
+    that would lose what players have saved under them.
+    """
+    CUSTOM_SOURCES = "Custom Sources"
+    INSTALLED_PLUGINS = "Installed Plugins"
+    SETTINGS = "Settings"
+    EXISTING_NUMBER_OF_PLUGINS = "Existing Number of Plugins"
+    # Consecutive failed self-updates; see UPDATE_FAILURES_BEFORE_NOTICE.
+    FAILED_UPDATE_ATTEMPTS = "Failed Update Attempts"
+    # In each INSTALLED_PLUGINS entry: the version installed.
+    VERSION = "version"
+
+
+class Setting(StrEnum):
+    """The toggles in the Settings window, kept under ConfigKey.SETTINGS.
+
+    Each one's value is both its config key and its checkbox label, and
+    the window lists them in this order. As with ConfigKey, changing a
+    value loses the players' choice saved under it.
+    """
+
+    def __new__(cls, label, default):
+        member = str.__new__(cls, label)
+        member._value_ = label
+        member.default = default
+        return member
+
+    AUTO_UPDATE_PLUGIN_MANAGER = "Auto Update Plugin Manager", True
+    AUTO_UPDATE_PLUGINS = "Auto Update Plugins", True
+    AUTO_ENABLE_PLUGINS = "Auto Enable Plugins After Installation", True
+    NOTIFY_NEW_PLUGINS = "Notify New Plugins", True
+    # Turns Network.DNSBlockWorkaround on. Off unless the player turns it
+    # on, since it only helps on networks that block GitHub.
+    DNS_BLOCK_WORKAROUND = "DNS Block Workaround", False
+
 
 # Consecutive failed self-updates (kept in the config) before the player
 # is told to reinstall by hand.
-UPDATE_FAILURES_CONFIG_KEY = "Failed Update Attempts"
 UPDATE_FAILURES_BEFORE_NOTICE = 3
 
 
@@ -120,8 +157,8 @@ def _plugman_config():
 
 def _set_update_failures(count):
     config = _plugman_config()
-    if config[UPDATE_FAILURES_CONFIG_KEY] != count:
-        config[UPDATE_FAILURES_CONFIG_KEY] = count
+    if config[ConfigKey.FAILED_UPDATE_ATTEMPTS] != count:
+        config[ConfigKey.FAILED_UPDATE_ATTEMPTS] = count
         babase.app.config.commit()
 
 
@@ -542,7 +579,7 @@ class Network:
 
         @classmethod
         def set_enabled(cls, enabled):
-            """apply() or remove(), following the DNS_BLOCK_WORKAROUND_SETTING."""
+            """apply() or remove(), following Setting.DNS_BLOCK_WORKAROUND."""
             if enabled:
                 cls.apply()
             else:
@@ -668,35 +705,30 @@ class StartupTasks:
             babase.app.config.get(CONFIG_KEY))
 
         plugin_manager_config = babase.app.config.setdefault(CONFIG_KEY, {})
-        plugin_manager_config.setdefault("Custom Sources", [])
-        installed_plugins = plugin_manager_config.setdefault("Installed Plugins", {})
-        plugin_manager_config.setdefault(UPDATE_FAILURES_CONFIG_KEY, 0)
+        plugin_manager_config.setdefault(ConfigKey.CUSTOM_SOURCES, [])
+        installed_plugins = plugin_manager_config.setdefault(ConfigKey.INSTALLED_PLUGINS, {})
+        plugin_manager_config.setdefault(ConfigKey.FAILED_UPDATE_ATTEMPTS, 0)
         for plugin_name in tuple(installed_plugins.keys()):
             plugin = PluginLocal(plugin_name)
             if not plugin.is_installed:
                 del installed_plugins[plugin_name]
 
-        # This order is the options will show up in Settings window.
-        current_settings = {
-            "Auto Update Plugin Manager": True,
-            "Auto Update Plugins": True,
-            "Auto Enable Plugins After Installation": True,
-            "Notify New Plugins": True,
-            DNS_BLOCK_WORKAROUND_SETTING: False,
-        }
-        settings = plugin_manager_config.setdefault("Settings", {})
+        # Ordered as Setting is, which is the order the Settings window
+        # shows them in.
+        current_settings = {setting: setting.default for setting in Setting}
+        settings = plugin_manager_config.setdefault(ConfigKey.SETTINGS, {})
 
         for setting, value in settings.items():
             if setting in current_settings:
                 current_settings[setting] = value
 
-        plugin_manager_config["Settings"] = current_settings
+        plugin_manager_config[ConfigKey.SETTINGS] = current_settings
 
         if plugin_manager_config != existing_plugin_manager_config:
             babase.app.config.commit()
 
     async def update_plugin_manager(self):
-        if not _plugman_config()["Settings"]["Auto Update Plugin Manager"]:
+        if not _plugman_config()[ConfigKey.SETTINGS][Setting.AUTO_UPDATE_PLUGIN_MANAGER]:
             return
         # A failure to reach the index (offline, say) raises out of here
         # and isn't counted; only failures once an update is known to
@@ -718,7 +750,7 @@ class StartupTasks:
             bui.getsound('shieldUp').play()
 
     async def update_plugins(self):
-        if not _plugman_config()["Settings"]["Auto Update Plugins"]:
+        if not _plugman_config()[ConfigKey.SETTINGS][Setting.AUTO_UPDATE_PLUGINS]:
             return
         await self.plugin_manager.setup_index()
         all_plugins = await self.plugin_manager.categories["All"].get_plugins()
@@ -741,15 +773,15 @@ class StartupTasks:
             return True
 
     async def notify_new_plugins(self):
-        if not _plugman_config()["Settings"]["Notify New Plugins"]:
+        if not _plugman_config()[ConfigKey.SETTINGS][Setting.NOTIFY_NEW_PLUGINS]:
             return
         show_max_names = 2
         await self.plugin_manager.setup_index()
         new_num_of_plugins = len(await self.plugin_manager.categories["All"].get_plugins())
         try:
-            existing_num_of_plugins = _plugman_config()["Existing Number of Plugins"]
+            existing_num_of_plugins = _plugman_config()[ConfigKey.EXISTING_NUMBER_OF_PLUGINS]
         except KeyError:
-            _plugman_config()["Existing Number of Plugins"] = new_num_of_plugins
+            _plugman_config()[ConfigKey.EXISTING_NUMBER_OF_PLUGINS] = new_num_of_plugins
             babase.app.config.commit()
             return
 
@@ -780,7 +812,7 @@ class StartupTasks:
                 bui.screenmessage(notification_text, color=(0, 1, 0))
 
         if existing_num_of_plugins != new_num_of_plugins:
-            _plugman_config()["Existing Number of Plugins"] = new_num_of_plugins
+            _plugman_config()[ConfigKey.EXISTING_NUMBER_OF_PLUGINS] = new_num_of_plugins
             babase.app.config.commit()
 
     async def execute(self):
@@ -895,7 +927,7 @@ class Category:
         await self.get_plugins()
 
     def save(self):
-        _plugman_config()["Custom Sources"].append(self.meta_url)
+        _plugman_config()[ConfigKey.CUSTOM_SOURCES].append(self.meta_url)
         babase.app.config.commit()
 
 
@@ -926,11 +958,11 @@ class PluginLocal:
 
     @property
     def is_installed_via_plugin_manager(self):
-        return self.name in _plugman_config()["Installed Plugins"]
+        return self.name in _plugman_config()[ConfigKey.INSTALLED_PLUGINS]
 
     def initialize(self):
-        if self.name not in _plugman_config()["Installed Plugins"]:
-            _plugman_config()["Installed Plugins"][self.name] = {}
+        if self.name not in _plugman_config()[ConfigKey.INSTALLED_PLUGINS]:
+            _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name] = {}
         return self
 
     async def uninstall(self):
@@ -941,7 +973,7 @@ class PluginLocal:
         except FileNotFoundError:
             pass
         try:
-            del _plugman_config()["Installed Plugins"][self.name]
+            del _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name]
         except KeyError:
             pass
         else:
@@ -950,7 +982,7 @@ class PluginLocal:
     @property
     def version(self):
         try:
-            version = _plugman_config()["Installed Plugins"][self.name]["version"]
+            version = _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name][ConfigKey.VERSION]
         except KeyError:
             version = None
         return version
@@ -1074,7 +1106,7 @@ class PluginLocal:
         self.save()
 
     def set_version(self, version):
-        _plugman_config()["Installed Plugins"][self.name]["version"] = version
+        _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name][ConfigKey.VERSION] = version
         return self
 
     async def set_content_from_network_response(self, request, md5sum=None, retries=3):
@@ -1148,8 +1180,7 @@ class PluginVersion:
         else:
             if not suppress_screenmessage:
                 bui.screenmessage(f"{self.plugin.name} installed", color=(0, 1, 0))
-            check = _plugman_config()["Settings"]
-            if check["Auto Enable Plugins After Installation"]:
+            if _plugman_config()[ConfigKey.SETTINGS][Setting.AUTO_ENABLE_PLUGINS]:
                 await local_plugin.enable()
             return True
 
@@ -1420,7 +1451,7 @@ class PluginManager:
             category = Category(meta_url)
             request = category.fetch_metadata()
             requests.append(request)
-        for source in _plugman_config()["Custom Sources"]:
+        for source in _plugman_config()[ConfigKey.CUSTOM_SOURCES]:
             source_splits = source.split("@", maxsplit=1)
             if len(source_splits) == 1:
                 # Fallack to `main` if `@branchname` isn't specified in an external source URI.
@@ -1534,7 +1565,7 @@ class PluginManager:
 
     @staticmethod
     def _record_update_failure(to_version):
-        failures = _plugman_config()[UPDATE_FAILURES_CONFIG_KEY] + 1
+        failures = _plugman_config()[ConfigKey.FAILED_UPDATE_ATTEMPTS] + 1
         _set_update_failures(failures)
         # Once, rather than every launch from here on; a successful update
         # (or catching up some other way) resets the count.
@@ -2750,7 +2781,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             plugin.delete()
 
         color = (1, 1, 1)
-        for custom_source in _plugman_config()["Custom Sources"]:
+        for custom_source in _plugman_config()[ConfigKey.CUSTOM_SOURCES]:
             bui.textwidget(
                 parent=self._columnwidget,
                 selectable=True,
@@ -2787,11 +2818,11 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             bui.screenmessage(str(e), color=(1, 0, 0))
             bui.getsound('error').play()
             return
-        if source in _plugman_config()["Custom Sources"]:
+        if source in _plugman_config()[ConfigKey.CUSTOM_SOURCES]:
             bui.screenmessage("Plugin source already exists")
             bui.getsound('error').play()
             return
-        _plugman_config()["Custom Sources"].append(source)
+        _plugman_config()[ConfigKey.CUSTOM_SOURCES].append(source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source added; Refresh plugin list to see changes",
                           color=(0, 1, 0))
@@ -2801,7 +2832,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
     def delete_selected_source(self):
         if self.selected_source is None:
             return
-        _plugman_config()["Custom Sources"].remove(self.selected_source)
+        _plugman_config()[ConfigKey.CUSTOM_SOURCES].remove(self.selected_source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source deleted; Refresh plugin list to see changes",
                           color=(0.9, 1, 0))
@@ -3522,7 +3553,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
     def __init__(self, plugin_manager, origin_widget):
         self._plugin_manager = plugin_manager
         self.scale_origin = origin_widget.get_screen_space_center()
-        self.settings = _plugman_config()["Settings"].copy()
+        self.settings = _plugman_config()[ConfigKey.SETTINGS].copy()
         self._update_button = None
         loop.create_task(self.draw_ui())
 
@@ -3803,7 +3834,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
 
     def toggle_setting(self, setting, set_value):
         self.settings[setting] = set_value
-        check = self.settings == _plugman_config()["Settings"]
+        check = self.settings == _plugman_config()[ConfigKey.SETTINGS]
         bui.buttonwidget(
             edit=self._save_button,
             scale=0 if check else 1,
@@ -3836,9 +3867,9 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                        right_widget=self._changelog_button)
 
     def save_settings_button(self):
-        _plugman_config()["Settings"] = self.settings.copy()
+        _plugman_config()[ConfigKey.SETTINGS] = self.settings.copy()
         babase.app.config.commit()
-        Network.DNSBlockWorkaround.set_enabled(self.settings[DNS_BLOCK_WORKAROUND_SETTING])
+        Network.DNSBlockWorkaround.set_enabled(self.settings[Setting.DNS_BLOCK_WORKAROUND])
         self._ok()
         bui.getsound('gunCocking').play()
 
@@ -4202,8 +4233,9 @@ class EntryPoint(babase.Plugin):
         # workaround is plain Python and has to be in place before the
         # first request. setup_config() hasn't run yet, so the setting may
         # not be in the config.
-        settings = babase.app.config.get(CONFIG_KEY, {}).get("Settings", {})
-        Network.DNSBlockWorkaround.set_enabled(settings.get(DNS_BLOCK_WORKAROUND_SETTING, False))
+        settings = babase.app.config.get(CONFIG_KEY, {}).get(ConfigKey.SETTINGS, {})
+        Network.DNSBlockWorkaround.set_enabled(settings.get(
+            Setting.DNS_BLOCK_WORKAROUND, Setting.DNS_BLOCK_WORKAROUND.default))
         loop.create_task(StartupTasks().execute())
 
         # Then the optional pieces, each on its own so one breaking (an
