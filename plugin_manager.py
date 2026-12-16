@@ -26,7 +26,6 @@ import hashlib
 import weakref
 import threading
 import contextlib
-import concurrent.futures
 
 from dataclasses import replace
 from enum import StrEnum
@@ -142,8 +141,8 @@ class Setting(StrEnum):
     AUTO_UPDATE_PLUGINS = "Auto Update Plugins", True
     AUTO_ENABLE_PLUGINS = "Auto Enable Plugins After Installation", True
     NOTIFY_NEW_PLUGINS = "Notify New Plugins", True
-    # Sets Network.use_dns_over_https. Off unless the player turns it on;
-    # it's for networks whose DNS blocks or misdirects GitHub.
+    # Network looks hosts up over HTTPS. Off unless the player turns it
+    # on; it's for networks whose DNS blocks or misdirects GitHub.
     DNS_OVER_HTTPS = "Use DNS over HTTPS", False
 
 
@@ -155,6 +154,16 @@ UPDATE_FAILURES_BEFORE_NOTICE = 3
 def _plugman_config():
     """The plugin manager's entry in the game's config."""
     return babase.app.config[CONFIG_KEY]
+
+
+def _setting(setting):
+    """A Setting's saved value, or its default before one is saved.
+
+    Safe before StartupTasks.setup_config() has filled the config in, and
+    from any thread.
+    """
+    settings = babase.app.config.get(CONFIG_KEY, {}).get(ConfigKey.SETTINGS, {})
+    return settings.get(setting, setting.default)
 
 
 def _set_update_failures(count):
@@ -188,14 +197,24 @@ def _remove_popup(popup):
 SMALL_SCALE_WINDOW_SIZE = (1400, 1200)
 
 
+def _main_window_size(content_size):
+    """The size to give a main window whose layout is `content_size`."""
+    if _uiscale() is bui.UIScale.SMALL:
+        return SMALL_SCALE_WINDOW_SIZE
+    return content_size
+
+
 def _centered_content(root_widget, content_size):
-    """A transparent container for a main window's layout, centred in it."""
-    window_size = SMALL_SCALE_WINDOW_SIZE
+    """What a main window's layout goes in: `root_widget` itself, or at
+    small scale a transparent container centred in it.
+    """
+    if _uiscale() is not bui.UIScale.SMALL:
+        return root_widget
     return bui.containerwidget(
         parent=root_widget,
         size=content_size,
-        position=((window_size[0] - content_size[0]) / 2,
-                  (window_size[1] - content_size[1]) / 2),
+        position=((SMALL_SCALE_WINDOW_SIZE[0] - content_size[0]) / 2,
+                  (SMALL_SCALE_WINDOW_SIZE[1] - content_size[1]) / 2),
         background=False,
     )
 
@@ -308,8 +327,8 @@ class CategoryMetadataParseError(Exception):
 class Network:
     """Every network request the plugin manager makes.
 
-    Requests run on a small pool of their own, through a urllib opener
-    whose connections try a host's addresses side by side (see
+    Requests run on threads of their own (see _run()), through a urllib
+    opener whose connections try a host's addresses side by side (see
     _create_connection()), and come back as bytes or a file on disk.
     Connectivity problems of any kind surface as urllib.error.URLError.
     Only the class is used, never an instance.
@@ -319,44 +338,48 @@ class Network:
     # Seconds to wait before also trying a host's next address while the
     # earlier ones are still connecting (RFC 8305's connection attempt delay).
     CONNECT_ATTEMPT_DELAY = 0.25
-    # Seconds app shutdown waits for requests to end. The engine reports a
-    # fatal error once a shutdown task passes 12.
-    SHUTDOWN_GRACE = 5
+    # Requests that run at once; the rest wait for a turn.
+    MAX_CONCURRENT_REQUESTS = 4
+    _request_slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 
-    # Whether hosts are looked up with DNS over HTTPS (see
-    # _resolve_over_https()) rather than the system resolver. Set from
-    # Setting.DNS_OVER_HTTPS at launch and when the settings are saved.
-    use_dns_over_https = False
-    # Public DNS over HTTPS servers with a JSON API, tried in this order
-    # until one answers. Each maps to its query path and its published
-    # addresses, which are dialled directly so that no part of a lookup
-    # goes through the system resolver. TLS still checks each server's
-    # certificate against its name.
+    # Public DNS over HTTPS servers with a JSON API, and their query paths,
+    # tried in this order until one answers (see _resolve_over_https()).
     _DOH_SERVERS = {
-        "dns.google": ("/resolve", (
-            "8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844")),
-        "cloudflare-dns.com": ("/dns-query", (
-            "1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")),
-        "dns.adguard-dns.com": ("/resolve", (
-            "94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff")),
+        "dns.google": "/resolve",
+        "cloudflare-dns.com": "/dns-query",
+        "dns.adguard-dns.com": "/resolve",
     }
-    # The server that last answered, tried first next time, so one that's
-    # blocked only costs a timeout once.
-    _doh_server = "dns.google"
+    # Hosts that are never looked up, like /etc/hosts: the DNS over HTTPS
+    # servers' published addresses, so no part of a lookup goes through
+    # the system resolver. TLS still checks each server's certificate
+    # against its name.
+    _STATIC_HOSTS = {
+        "dns.google": (
+            "8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"),
+        "cloudflare-dns.com": (
+            "1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"),
+        "dns.adguard-dns.com": (
+            "94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"),
+    }
     # Seconds a server gets before the next is tried. They answer in well
     # under one, and a lookup waits for this on each server that's blocked.
     DOH_TIMEOUT = 5
+    # Seconds to use the system resolver for, once every server has failed,
+    # rather than have each request wait on all of them again.
+    DOH_RETRY_AFTER = 60
+    # The server that last answered, tried first next time, so one that's
+    # blocked only costs a timeout once.
+    _doh_server = "dns.google"
+    _doh_failed_until = 0.0
     # Host -> (addresses, time.monotonic() they expire at).
     _doh_cache = {}
+    # Held for a lookup, so requests for the same host share one.
+    _doh_lock = threading.Lock()
 
-    # babase.app.threadpool (aka `pool`, also wired up as the asyncio loop's
-    # default executor) is reserved for short parallel work and warns/starves
-    # on long-running tasks. Network requests routinely run past that, so
-    # they get their own small dedicated pool instead.
-    _pool = concurrent.futures.ThreadPoolExecutor(
-        max_workers=4,
-        thread_name_prefix="PluginManagerNetwork",
-    )
+    # Built on first use (see _urlopen()).
+    _opener = None
+    _opener_lock = threading.Lock()
+
     # Set at app shutdown so requests stop rather than start or keep
     # connecting.
     _shutting_down = threading.Event()
@@ -367,7 +390,7 @@ class Network:
     @classmethod
     async def send(cls, request):
         """Fetch `request` and return its full body as bytes."""
-        return await loop.run_in_executor(cls._pool, cls._send, request)
+        return await cls._run(cls._send, request)
 
     @classmethod
     async def download(cls, request, file, md5sum=None, retries=3):
@@ -376,45 +399,59 @@ class Network:
         With `md5sum`, a body that doesn't match it is fetched again, up
         to `retries` more times, before MD5CheckSumFailed is raised.
         """
-        return await loop.run_in_executor(
-            cls._pool, cls._download, request, file, md5sum, retries)
-
-    @classmethod
-    def urlopen(cls, request, timeout=REQUEST_TIMEOUT):
-        """urllib.request.urlopen(), connecting the way requests here do.
-
-        Blocking, so for code already off the event loop's thread.
-        """
-        return cls._opener.open(request, timeout=timeout)
+        return await cls._run(cls._download, request, file, md5sum, retries)
 
     @classmethod
     async def shutdown(cls) -> None:
-        """Stop the requests and their workers, for app shutdown.
+        """Make the requests in flight fail now, for app shutdown.
 
-        Requests in flight are made to fail at once and queued ones are
-        cancelled, then the workers are joined. ThreadPoolExecutor's
-        shutdown(wait=True) blocks, so it's run on a throwaway thread and
-        awaited from here rather than blocking the event loop (other
-        shutdown tasks run concurrently with this one).
-
-        The wait is capped: a worker can still be stuck where nothing can
-        interrupt it, such as a DNS lookup, and the engine treats a
-        shutdown task that runs past its own limit as a fatal error. The
-        workers are daemon threads, so one left running doesn't keep the
-        game from exiting.
+        Nothing waits for their threads: they're daemon threads, which
+        Python drops at exit, so even one stuck where nothing can interrupt
+        it (a system DNS lookup) can't hold the game up.
         """
         cls._abort()
-        done = asyncio.Event()
 
-        def _join() -> None:
-            cls._pool.shutdown(wait=True, cancel_futures=True)
-            loop.call_soon_threadsafe(done.set)
+    @classmethod
+    async def _run(cls, fn, *args):
+        """Await blocking `fn(*args)`, run on a daemon thread of its own.
 
-        threading.Thread(target=_join, daemon=True).start()
-        try:
-            await asyncio.wait_for(done.wait(), cls.SHUTDOWN_GRACE)
-        except asyncio.TimeoutError:
-            logger.warning("Network requests were still running at shutdown.")
+        Not babase.app.threadpool, which is for short work, and not a
+        ThreadPoolExecutor either: Python joins its workers at exit, so one
+        stuck in a DNS lookup would hold up the game's exit.
+        """
+        future = loop.create_future()
+
+        def settle(setter, value):
+            # The awaiting task may have been cancelled meanwhile.
+            if not future.done():
+                setter(value)
+
+        def work():
+            with cls._request_slots:
+                try:
+                    outcome = (future.set_result, fn(*args))
+                except BaseException as e:
+                    outcome = (future.set_exception, e)
+            try:
+                loop.call_soon_threadsafe(settle, *outcome)
+            except RuntimeError:
+                # The loop is closed: the game is exiting.
+                pass
+
+        threading.Thread(target=work, name="PluginManagerNetwork", daemon=True).start()
+        return await future
+
+    @classmethod
+    def _urlopen(cls, request, timeout=REQUEST_TIMEOUT):
+        """urllib.request.urlopen(), connecting the way requests here do."""
+        with cls._opener_lock:
+            if cls._opener is None:
+                # Built here, on a request's thread, rather than at import on
+                # the game's: it loads the system's CA certificates.
+                # build_opener() keeps its other default handlers (proxies,
+                # redirects).
+                cls._opener = urllib.request.build_opener(cls._HTTPHandler, cls._HTTPSHandler)
+        return cls._opener.open(request, timeout=timeout)
 
     @staticmethod
     @contextlib.contextmanager
@@ -445,7 +482,7 @@ class Network:
         # would both stall the game and raise outside
         # _errors_as_urlerror()'s reach.
         with cls._errors_as_urlerror():
-            with cls.urlopen(request) as response:
+            with cls._urlopen(request) as response:
                 return response.read()
 
     @classmethod
@@ -453,7 +490,7 @@ class Network:
         chunk_size = 16 * 1024
         content = b""
         with cls._errors_as_urlerror():
-            with cls.urlopen(request) as response:
+            with cls._urlopen(request) as response:
                 with open(file, "wb") as fout:
                     while True:
                         chunk = response.read(chunk_size)
@@ -490,7 +527,7 @@ class Network:
                 pass
 
     @classmethod
-    def _create_connection(cls, address, timeout=REQUEST_TIMEOUT, source_address=None):
+    def _create_connection(cls, address, timeout, source_address=None):
         """socket.create_connection(), racing a host's addresses.
 
         socket.create_connection() tries the addresses one after another and
@@ -503,10 +540,9 @@ class Network:
         `timeout` bounds the whole connect rather than each attempt.
         """
         host, port = address
-        if not isinstance(timeout, (int, float)):
-            # socket._GLOBAL_DEFAULT_TIMEOUT, when no timeout was given.
-            timeout = cls.REQUEST_TIMEOUT
-        addrinfos = cls._getaddrinfo(host, port)
+        # Looking the host up counts against the timeout too.
+        deadline = time.monotonic() + timeout
+        addrinfos = cls._getaddrinfo(host, port, deadline)
         by_family = {}
         for addrinfo in addrinfos:
             by_family.setdefault(addrinfo[0], []).append(addrinfo)
@@ -516,7 +552,6 @@ class Network:
         in_progress = {0, errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK,
                        getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)}
 
-        deadline = time.monotonic() + timeout
         next_attempt = 0.0
         selector = selectors.DefaultSelector()
         connecting = []
@@ -599,83 +634,92 @@ class Network:
         def https_open(self, req):
             return self.do_open(Network._HTTPSConnection, req, context=self._context)
 
-    # build_opener() keeps its other default handlers (proxies, redirects).
-    _opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
-
     @classmethod
-    def _getaddrinfo(cls, host, port):
+    def _getaddrinfo(cls, host, port, deadline):
         """socket.getaddrinfo() for _create_connection().
 
-        With use_dns_over_https, `host` is looked up over HTTPS, falling
-        back to the system resolver if that fails, so turning it on never
-        leaves the plugin manager worse off than it was.
+        _STATIC_HOSTS come first. With Setting.DNS_OVER_HTTPS on, other
+        names are looked up over HTTPS, falling back to the system resolver
+        if that fails, so turning it on never leaves the plugin manager
+        worse off than it was.
         """
-        if cls.use_dns_over_https:
-            addresses = cls._resolve_over_https(host)
-            if addresses:
-                # getaddrinfo() of a literal address only parses it.
-                return [addrinfo
-                        for address in addresses
-                        for addrinfo in socket.getaddrinfo(
-                            address, port, 0, socket.SOCK_STREAM)]
+        addresses = cls._STATIC_HOSTS.get(host)
+        if addresses is None and _setting(Setting.DNS_OVER_HTTPS):
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                addresses = cls._resolve_over_https(host, deadline)
+        if addresses:
+            # getaddrinfo() of a literal address only parses it.
+            return [addrinfo
+                    for address in addresses
+                    for addrinfo in socket.getaddrinfo(address, port, 0, socket.SOCK_STREAM)]
         return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
 
     @classmethod
-    def _resolve_over_https(cls, host):
+    def _resolve_over_https(cls, host, deadline):
         """`host`'s IPv4 and IPv6 addresses over DNS over HTTPS, or None.
 
         Asks the _DOH_SERVERS in turn, starting with the one that last
-        answered, until one does. Answers are kept for as long as their
-        TTL says. Runs on a network worker, as part of connecting.
+        answered, until one does or `deadline` (time.monotonic()) passes.
+        Answers are kept for as long as their TTL says.
         """
-        if host in cls._DOH_SERVERS:
-            return cls._DOH_SERVERS[host][1]
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            pass
-        else:
-            # Already an address.
-            return None
-        cached = cls._doh_cache.get(host)
-        if cached is not None and cached[1] > time.monotonic():
-            return cached[0]
-
-        servers = sorted(cls._DOH_SERVERS, key=lambda server: server != cls._doh_server)
-        for server in servers:
-            try:
-                addresses, ttl = cls._query_doh_server(server, host)
-            except (OSError, ValueError, http.client.HTTPException) as e:
-                # URLError and timeouts are OSErrors; ValueError is bad JSON.
-                logger.warning("DNS over HTTPS lookup of %s with %s failed: %s", host, server, e)
-                continue
-            cls._doh_server = server
-            if not addresses:
-                # An answer all the same (no such host, say): the next
-                # server would say the same.
+        with cls._doh_lock:
+            cached = cls._doh_cache.get(host)
+            if cached is not None and cached[1] > time.monotonic():
+                return cached[0]
+            if cls._doh_failed_until > time.monotonic():
                 return None
-            cls._doh_cache[host] = (addresses, time.monotonic() + max(ttl, 30))
-            return addresses
-        return None
+            for server in sorted(cls._DOH_SERVERS, key=lambda server: server != cls._doh_server):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    # Out of time, not out of servers: start with this one
+                    # next time.
+                    cls._doh_server = server
+                    return None
+                try:
+                    addresses, ttl = cls._query_doh_server(
+                        server, host, min(cls.DOH_TIMEOUT, remaining))
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    # URLError and timeouts are OSErrors; ValueError is bad JSON.
+                    logger.warning("DNS over HTTPS lookup of %s with %s failed: %s",
+                                   host, server, e)
+                    continue
+                cls._doh_server = server
+                if not addresses:
+                    # An answer all the same (no such host, say): the next
+                    # server would say the same.
+                    return None
+                cls._doh_cache[host] = (addresses, time.monotonic() + max(ttl, 30))
+                return addresses
+            # Every server failed.
+            cls._doh_failed_until = time.monotonic() + cls.DOH_RETRY_AFTER
+            return None
 
     @classmethod
-    def _query_doh_server(cls, server, host):
+    def _query_doh_server(cls, server, host, timeout):
         """Ask one DNS over HTTPS server for `host`'s A and AAAA records.
 
         Returns the addresses and the shortest TTL among them; raises if
-        the server can't be reached or doesn't answer properly.
+        the server can't be reached or doesn't answer properly, unless the
+        A records are in by then (no IPv6 is better than nothing).
         """
-        path = cls._DOH_SERVERS[server][0]
         addresses = []
         ttl = None
         for record_type in (1, 28):  # A, AAAA
             request = urllib.request.Request(
-                f"https://{server}{path}?name={urllib.parse.quote(host)}&type={record_type}",
+                f"https://{server}{cls._DOH_SERVERS[server]}"
+                f"?name={urllib.parse.quote(host)}&type={record_type}",
                 # Cloudflare answers in JSON only when asked to.
                 headers={"Accept": "application/dns-json"},
             )
-            with cls.urlopen(request, timeout=cls.DOH_TIMEOUT) as response:
-                answer = json.loads(response.read())
+            try:
+                with cls._urlopen(request, timeout) as response:
+                    answer = json.loads(response.read())
+            except (OSError, ValueError, http.client.HTTPException):
+                if addresses:
+                    break
+                raise
             # An answer can include CNAME records (type 5) on the way.
             for record in answer.get("Answer", ()):
                 if record.get("type") == record_type:
@@ -3022,22 +3066,18 @@ class PluginManagerWindow(bui.MainWindow):
             transition = "in_scale"
 
         content_size = (self._width, self._height + top_extra)
-        small = _uiscale() is babase.UIScale.SMALL
         super().__init__(
             root_widget=bui.containerwidget(
-                size=SMALL_SCALE_WINDOW_SIZE if small else content_size,
+                size=_main_window_size(content_size),
                 toolbar_visibility="menu_minimal",
                 scale=_by_scale(1.9, 1.5, 1.0),
-                stack_offset=(0, -25) if small else (0, 0)
+                stack_offset=(0, -25) if _uiscale() is babase.UIScale.SMALL else (0, 0)
             ),
             transition=transition,
             origin_widget=origin_widget,
-            # The backing only covers the screen it was sized for.
-            refresh_on_screen_size_changes=small,
         )
         # What the rest of the window draws into.
-        self._content = (_centered_content(self._root_widget, content_size)
-                         if small else self._root_widget)
+        self._content = _centered_content(self._root_widget, content_size)
 
         back_pos_x = 5 + _by_scale(37, 27, 68)
         back_pos_y = self._height - _by_scale(95, 65, 50)
@@ -3552,6 +3592,11 @@ class PluginManagerSettingsWindow(bui.MainWindow):
     button, or escape) discards them.
     """
 
+    # A band above the button row for the title, so the centred Custom
+    # Sources button doesn't sit on it. Everything else is laid out from
+    # the height without it and keeps its distance from the bottom.
+    TITLE_BAND = 30
+
     def __init__(
         self,
         plugin_manager,
@@ -3571,42 +3616,29 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         extra_rows = max(0, len(self.settings) - 4) * settings_row
         width = 380 * s
         height = 150 + 150 * s + extra_rows
-        # A band above the button row for the title, so the centred Custom
-        # Sources button doesn't sit on it. Everything else is laid out from
-        # `height` as before and keeps its distance from the bottom.
-        title_band = 30
-        # draw_ui() lays the rest out from these.
-        self._layout = (s, text_scale, settings_row, extra_rows, width, height, title_band)
+        title_y = (height - extra_rows) * 0.9 + extra_rows + self.TITLE_BAND
 
-        content_size = (width, height + title_band)
-        small = _uiscale() is bui.UIScale.SMALL
-        window_size = SMALL_SCALE_WINDOW_SIZE if small else content_size
-
+        content_size = (width, height + self.TITLE_BAND)
         if origin_widget:
             transition = "in_scale"
         super().__init__(
             root_widget=bui.containerwidget(
-                size=window_size,
+                size=_main_window_size(content_size),
                 toolbar_visibility="menu_minimal",
                 scale=_by_scale(1.7, 1.5, 1.0),
             ),
             transition=transition,
             origin_widget=origin_widget,
-            # The backing only covers the screen it was sized for.
-            refresh_on_screen_size_changes=small,
         )
         # What draw_ui() and the back button draw into.
-        self._content = (_centered_content(self._root_widget, content_size)
-                         if small else self._root_widget)
+        self._content = _centered_content(self._root_widget, content_size)
 
         # As in PluginManagerWindow: at small scale the toolbar has the back
         # button.
-        if small:
-            self._back_button = None
+        if _uiscale() is bui.UIScale.SMALL:
             bui.containerwidget(edit=self._root_widget, on_cancel_call=self.main_window_back)
         else:
-            title_y = (height - extra_rows) * 0.9 + extra_rows + title_band
-            self._back_button = bui.buttonwidget(
+            back_button = bui.buttonwidget(
                 parent=self._content,
                 # Level with the title, clear of the window's rounded
                 # corner and of the ChangeLog button below.
@@ -3617,9 +3649,10 @@ class PluginManagerSettingsWindow(bui.MainWindow):
                 button_type='backSmall',
                 on_activate_call=self.main_window_back,
             )
-            bui.containerwidget(edit=self._root_widget, cancel_button=self._back_button)
+            bui.containerwidget(edit=self._root_widget, cancel_button=back_button)
 
-        loop.create_task(self.draw_ui())
+        loop.create_task(self.draw_ui(
+            s=s, width=width, height=height, extra_rows=extra_rows, title_y=title_y))
 
     @override
     def get_main_window_state(self) -> bui.MainWindowState:
@@ -3633,8 +3666,9 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             )
         )
 
-    async def draw_ui(self):
-        s, text_scale, settings_row, extra_rows, width, height, title_band = self._layout
+    async def draw_ui(self, s, width, height, extra_rows, title_y):
+        text_scale = 0.7 * s
+        settings_row = 34 * text_scale
         b_text_color = (0.8, 0.8, 0.85)
         color = (0.9, 0.9, 0.9)
 
@@ -3644,11 +3678,11 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         discord_bg_color = (0.525, 0.595, 1.458)
         github_bg_color = (0.23, 0.23, 0.23)
         button_size = (32 * s, 32 * s)
-        pos = (height - extra_rows) * 0.9 + extra_rows
+        pos = title_y - self.TITLE_BAND
         setting_title = "Settings"
         bui.textwidget(
             parent=self._content,
-            position=(width * 0.49, pos + title_band),
+            position=(width * 0.49, title_y),
             size=(0, 0),
             h_align='center',
             v_align='center',
@@ -3820,13 +3854,6 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             draw_controller=self.github_button
         )
 
-        try:
-            plugin_manager_update_available = await self._plugin_manager.get_update_details()
-        except urllib.error.URLError:
-            plugin_manager_update_available = False
-        if not self._root_widget.exists():
-            # The player left during the update check.
-            return
         if plugin_manager_update_available:
             text_color = (0.75, 0.2, 0.2)
             button_size = (95 * s, 32 * s)
@@ -3888,8 +3915,6 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             maxwidth=width * 0.95
         )
 
-        pos = height * 0.1
-
     def toggle_setting(self, setting, set_value):
         self.settings[setting] = set_value
         check = self.settings == _plugman_config()[ConfigKey.SETTINGS]
@@ -3927,7 +3952,6 @@ class PluginManagerSettingsWindow(bui.MainWindow):
     def save_settings_button(self):
         _plugman_config()[ConfigKey.SETTINGS] = self.settings.copy()
         babase.app.config.commit()
-        Network.use_dns_over_https = self.settings[Setting.DNS_OVER_HTTPS]
         bui.getsound('gunCocking').play()
         self.main_window_back()
 
@@ -4282,12 +4306,7 @@ class EntryPoint(babase.Plugin):
     def on_app_running(self) -> None:
         """Called when the app is being launched."""
         # Self-update first, so nothing optional below can keep the
-        # plugin manager from fetching a release that fixes it. DNS over
-        # HTTPS has to be set before the first request. setup_config()
-        # hasn't run yet, so the setting may not be in the config.
-        settings = babase.app.config.get(CONFIG_KEY, {}).get(ConfigKey.SETTINGS, {})
-        Network.use_dns_over_https = settings.get(
-            Setting.DNS_OVER_HTTPS, Setting.DNS_OVER_HTTPS.default)
+        # plugin manager from fetching a release that fixes it.
         loop.create_task(StartupTasks().execute())
 
         # Then the optional pieces, each on its own so one breaking (an
