@@ -3,23 +3,18 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-Replay v3.1.1 - Simple replay player
+Replay v4.0.0 - Simple replay player
 
-Experimental. Feedback is appreciated.
 Adds a Replay tab to the watch window and a Replay button to the pause menu.
 
 Features:
-- Common features (pause/play/seek/speed/replay)
-- Press on progress bar to seek anywhere
-- Advanced free camera target control
-- Ability to zoom in/out anywhere in the 3D world
-- Instant replay start with progressive duration scanning
-- Stream-like buffering (like YouTube) which plays while loading
-- Good UI with detailed toast pop ups
-- Ability to show/hide UI
-- Uses threading for non-blocking duration calculation
-- Dynamic progress bar that grows with estimated duration
-- Visual scan progress indicator with alternating % and time display
+- Pause/play, seek, speed (x0.125 to x8)
+- Tap or drag progress bar to seek anywhere
+- Free camera with pad, zoom and focus panel
+- Instant start with progressive duration scan
+- Stream-like buffering, plays while loading
+- Auto-fading UI, show/hide, cinema mode
+- Threaded scan, built-in BRP parser
 """
 
 from babase import Plugin
@@ -28,10 +23,14 @@ from bauiv1 import CallPartial
 import bascenev1 as bs
 import _babase as _ba
 import os
+from math import asin, atan2, cos, log, radians, sin, sqrt, tan
 from time import strftime, gmtime, time
 from textwrap import wrap
 from threading import Thread
 from struct import unpack
+import logging
+from bacommon.depiction import CharacterViewerDepiction, Depiction, DepictionTypeID
+from efro.dataclassio import dataclass_from_json, dataclass_to_json
 
 plugman = dict(
     plugin_name="replay",
@@ -48,14 +47,87 @@ plugman = dict(
             "github": "BroBordd"
         },
     ],
-    version='3.1.2',
+    version='4.0.0',
 )
 
-VER = '3.1.1'
+VER = '4.0.0'
+
+
+SEEK_KEY = 'replayseek'
+SEEK_MARK = '__replayseek__'
+
+
+def _seek_type_id():
+    return DepictionTypeID.CHARACTER_VIEWER.value
+
+
+class SeekViewer(bui.Viewer):
+    def __init__(self):
+        self.sv = bs.SceneViewer(256, 256)
+        with self.sv.context:
+            bs.newnode('globals')
+        self.player = None
+
+    @property
+    def source(self):
+        return self.sv.source
+
+    def shutdown(self):
+        self.player = None
+        self.sv.shutdown()
+
+    def wants_presses(self):
+        return True
+
+    def handle_press(self, x, y):
+        if self.player is not None:
+            self.player.touch_down(x, y)
+
+    def handle_drag(self, x, y):
+        if self.player is not None:
+            self.player.touch_move(x, y)
+
+    def handle_release(self):
+        if self.player is not None:
+            self.player.touch_up()
+
+
+_seek_hooked = None
+
+
+def _seek_hook():
+    global _seek_hooked
+    ui = bui.app.ui_v1
+    tid = _seek_type_id()
+    cur = ui.live_depictions.get(tid)
+    if cur is not None and cur is _seek_hooked:
+        return
+
+    def maker(key, js):
+        try:
+            d = dataclass_from_json(Depiction, js)
+            if isinstance(d, CharacterViewerDepiction) and d.spaz == SEEK_MARK:
+                v = ui.viewers.get(key, SeekViewer)
+                if v is None:
+                    v = SeekViewer()
+                    ui.viewers.add(key, v)
+                return v
+        except Exception:
+            logging.exception('replay: seek viewer maker failed')
+        return cur(key, js) if cur is not None else None
+
+    _seek_hooked = maker
+    ui.live_depictions[tid] = maker
 
 
 class Player:
     TICK = 0.01
+    BAR_X = 30
+    BAR_Y = 85
+    HIDE_AFTER = 3.5
+    FADE = 0.15
+    BOTTOM_BAR = 127
+    PAD_GREY = (0.6, 0.6, 0.6)
     COL0 = (0.5, 0, 0)
     COL1 = (1, 0, 0)
     COL2 = (0.5, 0.5, 0)
@@ -70,36 +142,56 @@ class Player:
     COL11 = (1, 0.5, 0)
     COL12 = (0.5, 0.25, 0.5)
     COL13 = (1, 0.5, 1)
-    COL14 = (0.5, 0.5, 0.5)
+    COL14 = (0.32, 0.32, 0.32)
     COL15 = (1, 1, 1)
     COL16 = (0.1, 0.2, 0.4)
     COL17 = (1, 1.7, 2)
     COL18 = (0.45, 0.45, 0.45)
     COL19 = (1, 0.8, 0)
 
-    ESTIMATE_MIN_SCAN = 0.05  # fraction of the file to scan before trusting the duration estimate
+    ESTIMATE_MIN_SCAN = 0.05
 
     def __init__(self, path, duration):
         self.path = path
-        self.duration_ms = duration  # Will be None initially
+        self.duration_ms = duration
         self.duration_sec = None if duration is None else duration / 1000
         self.scanning = duration is None
         self.scan_progress = [0, 1]
-        self.estimated_duration = 10.0  # Placeholder, not shown or used until estimate_ready
-        # False until enough of the file is scanned to trust the estimate
+        self.estimated_duration = 10.0
         self.estimate_ready = duration is not None
         self.confirmed_duration_sec = 0
-        self.paused = self.ui_hidden = self.camera_on = self.cinema_mode = self.manual_zoom = False
+        self.paused = self.cinema_mode = self.manual_zoom = False
         self.camera_look = None
         self.replay_time = self.start_time = self.progress_val = 0
         self.camera_zoom = 1
-        [setattr(self, attr, []) for attr in ['ui_widgets', 'camera_widgets',
-                                              'hide_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
+        self.scrubbing = False
+        self.scrub_frac = 0.0
+        self.touch_ring = None
+        self.seek_vid = None
+        self.ui_visible = self.in_cinema = self.moved = False
+        self.fade_timer = None
+        self.cam_on = False
+        self.cam_man = False
+        self.cam_pr = None
+        self.pad_active = False
+        self.pad_v = None
+        self.pad_base = self.pad_thumb = None
+        self.cam_timer = None
+        self.tap_show = False
+        self.cam_icons = []
+        self.cam_widgets = []
+        self.glyph_rects = []
+        self.scrub_widgets = []
+        self.focus_widgets = []
+        self.focus_active = False
+        self.focus_frac = 0.5
+        self.ring_ok = False
+        self.press = self.last_tap = self.tap_timer = self.idle_timer = None
+        self.last_poke = time()
+        self.cur_label = format_time(0)
+        self.dur_label = 'Scan 0%' if self.scanning else format_time(self.duration_sec)
+        [setattr(self, attr, []) for attr in ['ui_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
 
-        # The game (1.8) writes its seek snapshots in the compact stream framing
-        # but reads them back with the replay's own protocol, so seeking a replay
-        # recorded before protocol 44 (BombSquad 1.7) fails with 'invalid state
-        # message' and kills the session. Detect that up front and refuse to seek.
         self.protocol = None
         try:
             with open(path, 'rb') as f:
@@ -108,47 +200,35 @@ class Player:
             pass
         self.can_seek = self.protocol is None or self.protocol >= 44
 
-        # Start replay immediately
         bs.new_replay_session(path)
 
-        self.bar_height = 80
         self.speed = 1
         self.seen = False
         self.waited = 0.0
-        # Like BRP Studio: the replay session replaces the ui when it starts,
-        # so the overlay is only built once bs.is_in_replay() is true.
         self.watch_timer = bui.AppTimer(0.1, self.watch, repeat=True)
 
     def build(self):
-        """Build the overlay on the overlay stack (bottom-left origin)."""
         width, height = bui.get_virtual_screen_size()
+        self.screen_size = (width, height)
         self.parent = bui.containerwidget(
             parent=get_overlay_stack(),
             size=(width, height),
             position=(0, 0),
             background=False
         )
-        self.background = bui.imagewidget(
-            parent=self.parent,
-            texture=bui.gettexture('black'),
-            size=(width + 3, self.bar_height + 5),
-            position=(0, -2),
-            opacity=0.4
-        )
-
+        self.create_surface()
         self.create_ui()
-        self.create_hide_button()
         self.start_focus()
         self.play()
+        self.idle_timer = bui.AppTimer(0.5, self.idle_check, repeat=True)
 
         if self.scanning:
             self.huffman = _Huffman()
-            self.scan_cycle = 0  # For alternating display
+            self.scan_cycle = 0
             Thread(target=self.calculate_duration).start()
             self.scan_timer = bui.AppTimer(0.1, self.update_scan_progress, repeat=True)
 
     def watch(self):
-        """Tear our overlay down when the replay session ends (it outlives scenes)."""
         running = bs.is_in_replay()
         if not self.seen:
             if running:
@@ -166,16 +246,26 @@ class Player:
         self.watch_timer = None
         self.scan_timer = None
         self.exit_timer = None
-        self.info_timer = None
+        self.idle_timer = None
+        self.tap_timer = None
+        self.cam_timer = None
         self.stop()
         self.stop_focus()
         _ba.set_camera_manual(False)
+        self.scrubbing = False
+        self.ring_kill()
+        self.scrub_clear()
+        if self.seek_vid is not None:
+            try:
+                bui.app.ui_v1.viewers.remove(self.seek_vid)
+            except Exception:
+                pass
+            self.seek_vid = None
         parent = getattr(self, 'parent', None)
         if parent is not None and parent.exists():
             parent.delete()
 
     def calculate_duration(self):
-        """Calculate duration in background thread with reduced load"""
         import time as pytime
 
         try:
@@ -193,10 +283,9 @@ class Player:
                     current_pos = f.tell()
                     self.scan_progress[0] = current_pos
 
-                    # Yield control every 10ms to prevent freezing
                     current_time = pytime.time()
                     if current_time - last_yield > 0.01:
-                        pytime.sleep(0.005)  # Small sleep to reduce CPU load
+                        pytime.sleep(0.005)
                         last_yield = current_time
 
                     b_data = f.read(1)
@@ -221,18 +310,13 @@ class Player:
 
                     total_ms += _brp_scan_ms(raw_msg, compact)
 
-                    # Update confirmed duration (this is safe to seek to!)
                     self.confirmed_duration_sec = total_ms / 1000
 
-                    # Update estimated duration based on progress
-                    if current_pos > 1000:  # After reading at least 1KB
+                    if current_pos > 1000:
                         progress_percent = current_pos / file_size
                         if progress_percent > 0:
                             estimated_total_ms = total_ms / progress_percent
                             self.estimated_duration = max(10.0, estimated_total_ms / 1000)
-                            # The first stretch of a replay is setup-heavy and time-light, so
-                            # an early estimate is far too small. Wait for a meaningful share
-                            # of the file before the progress bar is allowed to use it.
                             if progress_percent >= self.ESTIMATE_MIN_SCAN:
                                 self.estimate_ready = True
 
@@ -248,460 +332,286 @@ class Player:
             self.scanning = False
 
     def update_scan_progress(self):
-        """Update duration text with scan progress - alternates between % and estimated time"""
         if not self.scanning:
             self.scan_timer = None
-            # Fade out loading bar
-            if hasattr(self, 'loading_bar') and self.loading_bar.exists():
+            self.dur_label = format_time(self.duration_sec or 0)
+            if self.ui_visible:
                 bui.imagewidget(self.loading_bar, opacity=0)
-            if self.main_bar.exists():
                 bui.imagewidget(self.main_bar, opacity=0.6)
-
-            # Update to show final duration with normal color
-            if hasattr(self, 'duration_time_text') and self.duration_time_text.exists():
-                bui.textwidget(
-                    self.duration_time_text,
-                    text=format_time(self.duration_sec),
-                    color=self.COL6
-                )
+            self.refresh_time()
             return
+        current, total = self.scan_progress
+        if total <= 0:
+            return
+        self.scan_cycle += 1
+        if (self.scan_cycle // 10) % 2 == 0 or not self.estimate_ready:
+            self.dur_label = f'Scan {int(current / total * 100)}%'
+        else:
+            self.dur_label = format_time(self.estimated_duration)
+        self.refresh_time()
+        if self.ui_visible:
+            bui.imagewidget(self.loading_bar, size=(current / total * self.progress_width, 6))
 
-        # Show scanning progress
-        if hasattr(self, 'duration_time_text') and self.duration_time_text.exists():
-            current, total = self.scan_progress
-            if total > 0:
-                percent = int((current / total) * 100)
+    def refresh_time(self):
+        if self.ui_visible:
+            bui.textwidget(self.time_text, text=f'{self.cur_label} / {self.dur_label}')
 
-                # Cycle between showing percentage and estimated time
-                self.scan_cycle += 1
-                # Switch every second; no estimate to show yet
-                show_percent = (self.scan_cycle // 10) % 2 == 0 or not self.estimate_ready
+    def poke(self):
+        self.last_poke = time()
 
-                if show_percent:
-                    # Show scan percentage
-                    bui.textwidget(
-                        self.duration_time_text,
-                        text=f'Scan {percent}%',
-                        color=self.COL6
-                    )
-                else:
-                    # Show estimated duration in orange
-                    est_mins = int(self.estimated_duration // 60)
-                    est_secs = int(self.estimated_duration % 60)
-                    bui.textwidget(
-                        self.duration_time_text,
-                        text=format_time(self.estimated_duration),
-                        color=self.COL19  # Orange color
-                    )
+    def idle_check(self):
+        busy = self.paused or self.in_cinema or self.scrubbing or self.press is not None
+        if self.ui_visible and not busy and time() - self.last_poke > self.HIDE_AFTER:
+            self.fade_ui()
 
-                # Update loading bar width based on scan progress
-                if hasattr(self, 'loading_bar') and self.loading_bar.exists():
-                    loading_width = (current / total) * self.progress_width
-                    bui.imagewidget(self.loading_bar, size=(loading_width, 5))
+    def fade_ui(self):
+        if self.fade_timer is not None:
+            return
+        self.fade_base = {id(self.main_bar): 0.2 if self.scanning else 0.6,
+                          id(self.loading_bar): 0.5 if self.scanning else 0,
+                          id(self.played_bar): 0.9, id(self.nub): 0.4}
+        for bar in self.pause_bars:
+            self.fade_base[id(bar)] = 0 if self.paused else 1
+        for w, o in zip(self.cam_icons, self.cam_icon_ops()):
+            self.fade_base[id(w)] = o
+        for w in self.glyph_rects:
+            self.fade_base[id(w)] = 0.5
+        if self.cam_on:
+            for w, o in zip(self.focus_widgets, (0.6, 0.4, 0.9)):
+                self.fade_base[id(w)] = o
+        self.fade_t0 = time()
+        self.fade_timer = bui.AppTimer(0.02, self.fade_step, repeat=True)
 
-    def create_hide_button(self):
-        widgets = self.hide_widgets.append
-        self.hide_icons = ['\u25bc', '\u25b2']
-        self.hide_button = self.create_button(
-            p=self.parent,
-            pos=(20, 15),
-            size=(50, 50),
-            oac=self.toggle_hide,
-            color=self.COL10
-        )
-        widgets(self.hide_button)
-        self.hide_text = bui.textwidget(
+    def fade_step(self):
+        f = 1 - (time() - self.fade_t0) / self.FADE
+        if f <= 0:
+            self.finish_fade()
+            return
+        for w in self.ui_widgets:
+            if not w.exists():
+                continue
+            if w.get_widget_type() == 'text':
+                bui.textwidget(w, color=(1, 1, 1, f))
+            elif w.get_widget_type() == 'button':
+                bui.buttonwidget(
+                    w, opacity=f * (1 if (w is not self.cam_btn or self.cam_on) else 0.5), textcolor=(*self.COL15, f))
+            else:
+                b = self.fade_base.get(id(w), 0.5 if w in self.shades else 1)
+                bui.imagewidget(w, opacity=b * f)
+
+    def finish_fade(self):
+        self.fade_timer = None
+        self.destroy_ui()
+
+    def cancel_fade(self):
+        self.fade_timer = None
+        self.destroy_ui()
+        self.create_ui()
+
+    def create_surface(self):
+        width, height = self.screen_size
+        _seek_hook()
+        self.seek_vid = f'{SEEK_KEY}{id(self)}|{_seek_type_id()}'
+        seek_viewer = SeekViewer()
+        seek_viewer.player = self
+        bui.app.ui_v1.viewers.add(self.seek_vid, seek_viewer)
+        bui.imagewidget(
             parent=self.parent,
-            text=self.hide_icons[self.ui_hidden],
-            position=(44, 30),
-            scale=2,
-            shadow=0.4,
-            color=self.COL11
+            position=(0, 0),
+            size=(width, height),
+            opacity=0.002,
+            depiction_key=f'{SEEK_KEY}{id(self)}',
+            depiction_take_input=True,
+            depiction_backing_color=(0, 0, 0, 0),
+            depiction=dataclass_to_json(CharacterViewerDepiction(spaz=SEEK_MARK))
         )
-        widgets(self.hide_text)
-        widgets(bui.imagewidget(
-            parent=self.parent,
-            position=(18, 13),
-            size=(54, 54),
-            color=self.COL10,
-            texture=bui.gettexture('white'),
-            opacity=0.4
+
+    def glyph_button(self, pos, color, text_color, char, oac, text_scale, repeat=False):
+        self.ui_widgets.append(self.create_button(
+            p=self.parent, pos=pos, size=(50, 50), color=color, oac=oac, repeat=repeat
         ))
+        white = bui.gettexture('white')
+        bx, by = pos
+        t = 5
+        two = len(char) > 1
 
-    def destroy_hide_button(self):
-        [w.delete() for w in self.hide_widgets]
-        self.hide_widgets.clear()
+        def rect(x, y, w, h):
+            r = bui.imagewidget(
+                parent=self.parent, texture=white, color=text_color, opacity=0.5,
+                position=(bx + x, by + y), size=(w, h))
+            self.ui_widgets.append(r)
+            self.glyph_rects.append(r)
+
+        sign = 14 if two else 26
+        total = sign + (t + 3 * t if two else 0)
+        x0 = (50 - total) / 2
+        rect(x0, 25 - t / 2, sign, t)
+        if char[0] == '+':
+            half = (sign - t) / 2
+            rect(x0 + sign / 2 - t / 2, 25 + t / 2, t, half)
+            rect(x0 + sign / 2 - t / 2, 25 - t / 2 - half, t, half)
+        if two:
+            dx = x0 + sign + t
+            def row(r): return 25 + 2.5 * t - t * (r + 1)
+            rect(dx, row(0), 3 * t, t)
+            rect(dx, row(1), t, t)
+            rect(dx, row(2), 3 * t, t)
+            rect(dx + 2 * t, row(3), t, t)
+            rect(dx, row(4), 3 * t, t)
+
+    def image_button(self, pos, color, texture, tint, inset, size, oac):
+        btn = self.create_button(
+            p=self.parent, pos=pos, size=(50, 50), color=color, oac=oac
+        )
+        self.ui_widgets.append(btn)
+        self.ui_widgets.append(bui.imagewidget(
+            parent=self.parent,
+            texture=bui.gettexture(texture),
+            color=tint,
+            position=(pos[0] + inset, pos[1] + inset),
+            size=(size, size)
+        ))
+        return btn
 
     def create_ui(self):
-        """Modified to handle unknown duration initially"""
         self.ui_visible = True
+        self.poke()
         widgets = self.ui_widgets.append
-        width, height = bui.get_virtual_screen_size()
-        bar_height = self.bar_height
+        width, height = self.screen_size
         parent = self.parent
+        black = bui.gettexture('black')
+        white = bui.gettexture('white')
+        row = 12
+        self.progress_width = width - 2 * self.BAR_X
 
-        # Exit button
+        self.shades = [
+            bui.imagewidget(parent=parent, texture=black, position=(
+                0, height - 70), size=(width, 72), opacity=0.5),
+            bui.imagewidget(parent=parent, texture=black, position=(
+                0, -2), size=(width, 127), opacity=0.5)
+        ]
+        [widgets(w) for w in self.shades]
+        widgets(bui.textwidget(
+            parent=parent,
+            position=(self.BAR_X + (1.1 - 1) / 2 * (width - 190), height - 60),
+            size=(width - 190, 50),
+            h_align='left',
+            v_align='center',
+            text=os.path.basename(self.path),
+            color=self.COL15,
+            scale=1.1,
+            maxwidth=width - 190
+        ))
+
         widgets(self.create_button(
             p=parent,
-            pos=(width - 65, 15),
+            pos=(width - 80, height - 60),
             size=(50, 50),
-            color=self.COL0,
+            color=self.COL14,
+            textcolor=self.COL15,
+            label=bui.SpecialChar.CLOSE.value,
             oac=self.exit
         ))
-        color = self.COL1
-        widgets(bui.imagewidget(
-            parent=parent,
-            texture=bui.gettexture('crossOut'),
-            color=(color[0] * 10, color[1] * 10, color[2] * 10),
-            position=(width - 60, 20),
-            size=(40, 40)
-        ))
+        [widgets(w) for w in self.cam_button()]
+        if self.cam_on:
+            [widgets(w) for w in self.focus_panel()]
 
-        # Speed buttons
-        for i in range(2):
-            arrow = ['FAST_FORWARD_BUTTON', 'REWIND_BUTTON'][i]
-            pos = (width - 130 - 260 * i, 15)
-            widgets(self.create_button(
-                p=parent,
-                pos=pos,
-                size=(50, 50),
-                color=self.COL2,
-                oac=CallPartial(self.change_speed, [1, -1][i]),
-                repeat=True
-            ))
-            widgets(bui.textwidget(
-                parent=parent,
-                text=getattr(bui.SpecialChar, arrow).value,
-                color=self.COL3,
-                position=(pos[0] - 2, pos[1] + 13),
-                h_align='center',
-                v_align='center',
-                scale=1.8,
-                shadow=0.3
-            ))
-
-        # Seek buttons
-        for i in range(2):
-            arrow = ['RIGHT_ARROW', 'LEFT_ARROW'][i]
-            pos = (width - 195 - 130 * i, 15)
-            widgets(self.create_button(
-                p=parent,
-                pos=pos,
-                size=(50, 50),
-                color=self.COL4,
-                oac=CallPartial(self.seek, [1, -1][i]),
-                repeat=True
-            ))
-            widgets(bui.textwidget(
-                parent=parent,
-                text=getattr(bui.SpecialChar, arrow).value,
-                color=self.COL5,
-                position=(pos[0] - 1, pos[1] + 12),
-                h_align='center',
-                v_align='center',
-                scale=1.7,
-                shadow=0.2
-            ))
-
-        # Pause button
-        pos = (width - 260, 15)
-        widgets(self.create_button(
-            p=parent,
-            pos=pos,
-            size=(50, 50),
-            color=self.COL6,
-            oac=self.toggle_pause
-        ))
-        self.pause_text = bui.textwidget(
-            parent=parent,
-            color=self.COL7,
-            position=(pos[0] + 12, pos[1] + 11),
-            scale=1.5,
-            shadow=0.3
-        )
-        widgets(self.pause_text)
-        self.toggle_pause(dry=True)
-
-        # Restart button
-        pos = (width - 455, 15)
-        widgets(self.create_button(
-            p=parent,
-            pos=pos,
-            size=(50, 50),
-            color=self.COL12,
-            oac=self.restart
-        ))
-        color = self.COL13
-        scale = 1.5
-        widgets(bui.imagewidget(
-            parent=parent,
-            texture=bui.gettexture('replayIcon'),
-            color=(color[0] * scale, color[1] * scale, color[2] * scale),
-            position=(pos[0] + 2, pos[1] + 1),
-            size=(47, 47),
-        ))
-
-        # Progress bar
-        pos = (285, bar_height / 2 - 2)
-        self.progress_width = width - 790
         self.main_bar = bui.imagewidget(
             parent=parent,
-            texture=bui.gettexture('white'),
-            size=(self.progress_width, 5),
-            position=pos,
+            texture=white,
+            size=(self.progress_width, 6),
+            position=(self.BAR_X, self.BAR_Y),
             opacity=0.2 if self.scanning else 0.6,
             color=self.COL8
         )
         widgets(self.main_bar)
-
-        # Secondary progress bar
+        scanned = self.scan_progress[0] / self.scan_progress[1] * \
+            self.progress_width if self.scanning else 0
         self.loading_bar = bui.imagewidget(
             parent=parent,
-            texture=bui.gettexture('white'),
-            size=(0, 5),
-            position=pos,
-            opacity=0.5,
+            texture=white,
+            size=(scanned, 6),
+            position=(self.BAR_X, self.BAR_Y),
+            opacity=0.5 if self.scanning else 0,
             color=self.COL18
         )
         widgets(self.loading_bar)
-
-        # Nub
-        self.nub_pos = (pos[0] - 24, pos[1] - 22)
+        self.played_bar = bui.imagewidget(
+            parent=parent,
+            texture=white,
+            size=(0, 6),
+            position=(self.BAR_X, self.BAR_Y),
+            opacity=0.9,
+            color=self.COL15
+        )
+        widgets(self.played_bar)
+        self.nub_pos = (self.BAR_X - 25, self.BAR_Y - 22)
         self.nub = bui.imagewidget(
             parent=parent,
-            texture=bui.gettexture('nub'),
+            texture=bui.gettexture('circle'),
             size=(50, 50),
             position=self.nub_pos,
             opacity=0.4,
-            color=self.COL9
+            color=self.COL15
         )
         widgets(self.nub)
 
-        # Time displays
-        self.current_time_text = bui.textwidget(
+        pos = (self.BAR_X, row)
+        self.pause_btn = self.create_button(
+            p=parent, pos=pos, size=(50, 50), color=self.COL14, textcolor=self.COL15,
+            text_scale=1.2, oac=self.toggle_pause
+        )
+        widgets(self.pause_btn)
+        self.pause_bars = []
+        for dx in (17, 28):
+            bar = bui.imagewidget(
+                parent=parent, texture=white, color=self.COL15,
+                position=(pos[0] + dx, pos[1] + 15), size=(6, 20)
+            )
+            self.pause_bars.append(bar)
+            widgets(bar)
+
+        for i, (txt, direction) in enumerate([('-5', -1), ('+5', 1)]):
+            self.glyph_button(
+                (self.BAR_X + 60 + 60 * i, row), self.COL14, self.COL15,
+                txt, CallPartial(self.seek, direction), 1.0, repeat=True
+            )
+
+        self.time_text = bui.textwidget(
             parent=parent,
-            position=(155, 40),
-            color=self.COL7,
-            text=format_time(self.replay_time - self.start_time),
-            maxwidth=100
-        )
-        widgets(self.current_time_text)
-
-        # Duration display - alternates between scan% and estimated time while scanning
-        self.duration_time_text = bui.textwidget(
-            parent=parent,
-            position=(155, 11),
-            text='Scan 0%' if self.scanning else format_time(self.duration_sec),
-            color=self.COL6,
-            maxwidth=100
-        )
-        widgets(self.duration_time_text)
-
-        # Seekbar sensors
-        sensor_x, sensor_y = (285, 15)
-        sensor_count = 100
-        tile_width = self.progress_width / sensor_count
-        for i in range(sensor_count):
-            widgets(bui.buttonwidget(
-                label='',
-                parent=parent,
-                position=(sensor_x + tile_width * i, sensor_y),
-                size=(tile_width, 50),
-                texture=bui.gettexture('empty'),
-                enable_sound=False,
-                on_activate_call=CallPartial(self.jump, i / sensor_count),
-                selectable=False
-            ))
-
-        # Camera button
-        widgets(self.create_button(
-            p=self.parent,
-            pos=(85, 15),
-            size=(50, 50),
-            color=self.COL14,
-            oac=self.toggle_camera
-        ))
-        color = self.COL15
-        scale = 1.5
-        widgets(bui.imagewidget(
-            parent=self.parent,
-            texture=bui.gettexture('achievementOutline'),
-            position=(88, 18),
-            color=(color[0] * scale, color[1] * scale, color[2] * scale),
-            size=(45, 45)
-        ))
-
-        # Info panel
-        info_w, info_h = (443, 98)
-        self.info_bg = bui.imagewidget(
-            texture=bui.gettexture('white'),
-            position=(width - 456, 100),
-            parent=parent,
-            size=(info_w, info_h),
-            opacity=0
-        )
-        widgets(self.info_bg)
-        self.info_title = bui.textwidget(
-            position=(width - info_w + 182.5, info_h + 64),
-            h_align='center',
-            scale=1.2,
-            parent=parent,
-            maxwidth=info_w - 20
-        )
-        widgets(self.info_title)
-        self.info_text = bui.textwidget(
-            position=(width - info_w + 182.5, info_h + 10),
-            h_align='center',
-            parent=parent,
-            maxwidth=info_w - 20
-        )
-        widgets(self.info_text)
-
-    def create_camera_ui(self):
-        widgets = self.camera_widgets.append
-        cam_x, cam_y = (19, 100)
-        self.camera_bg = bui.imagewidget(
-            parent=self.parent,
-            size=(235, 260),
-            position=(cam_x, cam_y),
-            texture=bui.gettexture('white'),
-            color=self.COL14,
-            opacity=0.05
-        )
-        widgets(self.camera_bg)
-
-        self.camera_bg2 = bui.imagewidget(
-            parent=self.parent,
-            size=(235, 100),
-            opacity=0.05,
-            position=(cam_x, cam_y + 267),
-            color=self.COL14,
-            texture=bui.gettexture('white')
-        )
-        widgets(self.camera_bg2)
-        self.fade_camera()
-        widgets(bui.textwidget(
-            parent=self.parent,
-            h_align='center',
+            position=(215, row),
+            size=(235, 50),
+            h_align='left',
             v_align='center',
-            text='To maintain animated\nsmooth camera, keep\nzoom at auto.',
-            maxwidth=205,
-            max_height=190,
-            position=(cam_x + 92, cam_y + 300),
-            color=self.COL15
-        ))
-
-        widgets(self.create_button(
-            p=self.parent,
-            label='Reset',
-            color=self.COL14,
-            textcolor=self.COL15,
-            size=(205, 30),
-            pos=(cam_x + 15, cam_y + 7),
-            oac=self.reset_camera
-        ))
-
-        widgets(bui.imagewidget(
-            parent=self.parent,
-            size=(219, 2),
-            position=(cam_x + 8, cam_y + 44),
-            texture=bui.gettexture('white'),
             color=self.COL15,
-            opacity=0.6
-        ))
-
-        widgets(self.create_button(
-            p=self.parent,
-            label='Look',
-            pos=(cam_x + 15, cam_y + 53),
-            color=self.COL14,
-            textcolor=self.COL15,
-            size=(205, 30),
-            oac=self.look
-        ))
-        self.look_text = bui.textwidget(
-            parent=self.parent,
-            text=str(round_tuple(self.camera_look) if self.camera_look else 'players'),
-            v_align='center',
-            h_align='center',
-            position=(cam_x + 92, cam_y + 90),
-            color=self.COL14,
-            maxwidth=205,
-            max_height=40
+            text=f'{self.cur_label} / {self.dur_label}',
+            maxwidth=235
         )
-        widgets(self.look_text)
-        widgets(bui.textwidget(
-            parent=self.parent,
-            text='Currently looking at:',
-            v_align='center',
-            h_align='center',
-            position=(cam_x + 92, cam_y + 120),
-            color=self.COL15,
-            maxwidth=205,
-            max_height=40
-        ))
+        widgets(self.time_text)
 
-        widgets(bui.imagewidget(
-            parent=self.parent,
-            size=(219, 2),
-            position=(cam_x + 8, cam_y + 154),
-            texture=bui.gettexture('white'),
-            color=self.COL15,
-            opacity=0.6
-        ))
-
-        [widgets(self.create_button(
-            p=self.parent,
-            label=['-', '+'][i],
-            pos=(cam_x + 13 + 113 * i, cam_y + 163),
-            color=self.COL14,
-            textcolor=self.COL15,
-            size=(98, 30),
-            repeat=True,
-            oac=CallPartial(self.zoom, [1, -1][i])
-        )) for i in [0, 1]]
-        self.zoom_text = bui.textwidget(
-            parent=self.parent,
-            text=f'x{round(0.5 ** (self.camera_zoom - 1), 2)}' if self.camera_zoom != 1 else 'x1.0' if self.manual_zoom else 'auto',
-            v_align='center',
+        for x, txt, direction in [(width - 200, '-', -1), (width - 80, '+', 1)]:
+            self.glyph_button(
+                (x, row), self.COL14, self.COL15,
+                txt, CallPartial(self.change_speed, direction), 1.5, repeat=True
+            )
+        self.speed_text = bui.textwidget(
+            parent=parent,
+            position=(width - 150, row),
+            size=(70, 50),
             h_align='center',
-            position=(cam_x + 92, cam_y + 200),
-            color=self.COL14,
-            maxwidth=205,
-            max_height=40
+            v_align='center',
+            color=self.COL15,
+            text=f'{self.speed:g}x',
+            maxwidth=60
         )
-        widgets(self.zoom_text)
-        widgets(bui.textwidget(
-            parent=self.parent,
-            text='Current zoom:',
-            v_align='center',
-            h_align='center',
-            position=(cam_x + 92, cam_y + 227),
-            color=self.COL15,
-            maxwidth=205,
-            max_height=40
-        ))
+        widgets(self.speed_text)
 
-    def zoom(self, direction):
-        new_zoom = round(self.camera_zoom + direction * 0.05, 2)
-        if self.camera_zoom == 1 and not self.manual_zoom:
-            _ba.set_camera_manual(True)
-            self.camera_pos = _ba.get_camera_position()
-            self.camera_look = _ba.get_camera_target()
-            bui.textwidget(self.look_text, text=str(round_tuple(self.camera_look)))
-        if new_zoom == 1 and not self.manual_zoom:
-            _ba.set_camera_manual(False)
-            self.camera_look = None
-            bui.textwidget(self.look_text, text='players')
-        self.camera_zoom = new_zoom
-        bui.textwidget(
-            self.zoom_text, text=f'x{round(0.5 ** (new_zoom - 1), 2)}' if new_zoom != 1 else 'x1.0' if self.manual_zoom else 'auto')
-        self.apply_zoom()
+        self.toggle_pause(dry=True)
+        self.update_progress_ui()
 
     def look(self):
         self.destroy_ui()
-        self.destroy_hide_button()
-        self.fade_hide_button(0.4, -0.1)
+        self.in_cinema = True
         self.look_backup = self.camera_look
         self.pos_backup = _ba.get_camera_position()
         self.manual_backup = self.manual_zoom
@@ -726,17 +636,6 @@ class Player:
     def focus(self):
         _ba.set_camera_target(*self.camera_look) if self.camera_look else 0
 
-    def apply_zoom(self):
-        if self.camera_zoom == 1 and not self.manual_zoom:
-            return
-        zoom = self.camera_zoom
-        target_x, target_y, target_z = _ba.get_camera_target()
-        pos_x, pos_y, pos_z = self.camera_pos
-        new_pos_x = target_x + (pos_x - target_x) * zoom
-        new_pos_y = target_y + (pos_y - target_y) * zoom
-        new_pos_z = target_z + (pos_z - target_z) * zoom
-        _ba.set_camera_position(new_pos_x, new_pos_y, new_pos_z)
-
     def stop_focus(self):
         self.focus_timer = None
 
@@ -745,10 +644,8 @@ class Player:
 
     def exit_cinema(self):
         self.destroy_cinema()
+        self.in_cinema = False
         self.create_ui()
-        self.create_hide_button()
-        self.fade_hide_button(0, 0.1)
-        self.update_progress_ui()
 
     def create_cinema_sensors(self):
         width, height = bui.get_virtual_screen_size()
@@ -905,7 +802,7 @@ class Player:
         self.cinema_busy = True
         if self.cinema_mode:
             self.animate_cinema(204, 14, -1)
-            bui.buttonwidget(self.cinema_button, label=bui.SpecialChar.UP_ARROW.value)
+            bui.buttonwidget(self.cinema_button, label='Show')
             self.destroy_cinema_ui()
         else:
             bui.buttonwidget(self.cinema_button, texture=bui.gettexture('white'))
@@ -956,9 +853,6 @@ class Player:
         self.destroy_cinema_ui()
         [w.delete() for w in self.cinema_widgets]
 
-    def get_all_widgets(self):
-        return self.get_deletable_widgets() + self.hide_widgets + self.cinema_widgets
-
     def target_players(self):
         self.camera_look = None
         bui.textwidget(self.cinema_text, text='players')
@@ -976,115 +870,32 @@ class Player:
             _ba.set_camera_position(*self.camera_pos)
         self.exit_cinema()
 
-    def toggle_camera(self):
-        if self.camera_on:
-            self.camera_on = False
-            [w.delete() for w in self.camera_widgets]
-            self.camera_widgets.clear()
-            self.fade_camera(0.4, -0.1)
-        else:
-            self.camera_on = True
-            self.create_camera_ui()
-
-    def reset_camera(self):
-        _ba.set_camera_manual(False)
-        self.camera_look = None
-        self.manual_zoom = False
-        self.camera_zoom = 1
-        bui.textwidget(self.look_text, text='players')
-        bui.textwidget(self.zoom_text, text='auto')
-
-    def fade_camera(self, opacity=0, delta=0.1):
-        if opacity > 0.4 or opacity < 0:
-            if delta < 0:
-                self.camera_bg.delete()
-            return
-        if not self.camera_bg.exists():
-            return
-        bui.imagewidget(self.camera_bg, opacity=opacity)
-        bui.imagewidget(self.camera_bg2, opacity=opacity)
-        bui.apptimer(0.02, CallPartial(self.fade_camera, opacity + delta, delta))
-
-    def restart(self):
-        self.loop()
-        self.fix_pause()
-        self.show_message('Replay', f'Version {VER} BETA', self.COL12, self.COL13)
-
     def destroy_ui(self):
-        self.ui_visible = self.camera_on = False
+        self.fade_timer = None
+        self.ui_visible = False
         [w.delete() for w in self.get_deletable_widgets()]
         self.ui_widgets.clear()
-        self.camera_widgets.clear()
+        self.glyph_rects.clear()
 
     def get_deletable_widgets(self):
-        return self.ui_widgets + self.camera_widgets
-
-    def toggle_hide(self):
-        if getattr(self, 'hide_busy', 0):
-            return
-        self.hide_busy = True
-        if getattr(self, 'exit_timer', 0) and getattr(self, 'exit_ready', 0):
-            self.exit_ready = self.exit_timer = False
-        self.info_timer = None
-        self.ui_hidden = hidden = not self.ui_hidden
-        bui.textwidget(self.hide_text, text=self.hide_icons[hidden])
-        if hidden:
-            bui.apptimer(0.2, lambda: bui.buttonwidget(
-                self.hide_button, texture=bui.gettexture('empty')))
-            self.fade_hide_button(0.4, -0.05)
-            self.destroy_ui()
-        else:
-            bui.buttonwidget(self.hide_button, texture=bui.gettexture('white'))
-            self.fade_hide_button(0, 0.05)
-            self.create_ui()
-            self.update_progress_ui()
-        bui.apptimer(0.21, CallPartial(setattr, self, 'hide_busy', 0))
-
-    def fade_hide_button(self, opacity=0, delta=0.1):
-        if opacity > 0.4 or opacity < 0:
-            return
-        if not self.background.exists():
-            return
-        bui.imagewidget(self.background, opacity=opacity)
-        bui.apptimer(0.02, CallPartial(self.fade_hide_button, opacity + delta, delta))
-
-    def show_message(self, title, text, color1, color2):
-        if getattr(self, 'exit_timer', 0) and getattr(self, 'exit_ready', 0):
-            self.exit_ready = self.exit_timer = False
-        self.info_timer = None
-        bui.imagewidget(self.info_bg, color=color1)
-        bui.textwidget(self.info_title, text=title, color=color2)
-        bui.textwidget(self.info_text, text=text, color=color2)
-        self.fade_info()
-        self.info_timer = bui.AppTimer(1.5, self.hide_message)
-
-    def hide_message(self):
-        self.fade_info(0.7, -0.1)
-        [bui.textwidget(w, text='') for w in [self.info_title, self.info_text] if w.exists()]
-
-    def fade_info(self, opacity=0, delta=0.1):
-        if opacity > 0.7 or opacity < 0:
-            return
-        if not self.info_bg.exists():
-            return
-        bui.imagewidget(self.info_bg, opacity=opacity)
-        bui.apptimer(0.02, CallPartial(self.fade_info, opacity + delta, delta))
+        return self.ui_widgets
 
     def toggle_pause(self, dry=False, silent=False):
         if not dry:
             self.paused = not self.paused
-        icon = getattr(bui.SpecialChar, ['PAUSE', 'PLAY'][self.paused] + '_BUTTON').value
-        bui.textwidget(self.pause_text, text=icon)
+        if self.ui_visible:
+            bui.buttonwidget(
+                self.pause_btn, label=bui.SpecialChar.PLAY_BUTTON.value if self.paused else '')
+            for bar in self.pause_bars:
+                bui.imagewidget(bar, opacity=0 if self.paused else 1)
         if not dry:
-            if not silent:
-                self.show_message(['Resume', 'Pause'][self.paused], os.path.basename(
-                    self.path) + f' of {os.path.getsize(self.path)} bytes', self.COL6, self.COL7)
             if self.paused:
                 self.stop()
                 bs.pause_replay()
             else:
                 self.play()
                 bs.resume_replay()
+            self.poke()
 
     def fix_pause(self):
         if not self.paused:
@@ -1100,11 +911,11 @@ class Player:
 
     def change_speed(self, direction):
         bs.set_replay_speed_exponent(bs.get_replay_speed_exponent() + direction)
-        # The engine clamps the exponent (+-3, x0.125..x8), so read back the real value
         new_exp = bs.get_replay_speed_exponent()
         self.speed = 2 ** new_exp
+        if self.ui_visible:
+            bui.textwidget(self.speed_text, text=f'{self.speed:g}x')
         label = 'Snail Mode' if self.speed <= 0.125 else 'Slow Motion' if self.speed < 1 else 'Quake Pro' if self.speed >= 8 else 'Fast Motion' if self.speed > 1 else 'Normal Speed'
-        self.show_message(label, f'Current exponent: x{self.speed}', self.COL2, self.COL3)
 
     def play(self):
         self.real_time = time()
@@ -1123,15 +934,13 @@ class Player:
         self.progress_timer = bui.AppTimer(self.TICK, self.update_progress_ui, repeat=True)
 
     def seek(self, direction):
-        """Seek; while buffering, the estimated duration is used"""
         if not self.check_can_seek():
             return
         label = ['Forward by', 'Rewind by'][direction == -1]
-        amount = direction * 5  # fixed 5 second seek
+        amount = direction * 5
 
         new_time = (self.replay_time - self.start_time) + amount
 
-        # While buffering, seek against the estimated duration instead of refusing
         if not self.scanning:
             max_duration = self.duration_sec
         else:
@@ -1147,8 +956,6 @@ class Player:
         self.real_time = time()
         self.fix_pause()
         amount = abs(round(amount, 2))
-        self.show_message(
-            'Seek', label + f" {amount} second{['s', ''][amount == 1]}", self.COL4, self.COL5)
 
     def check_can_seek(self):
         if self.can_seek:
@@ -1157,14 +964,451 @@ class Player:
             f"Can't seek: this replay is from an older version (protocol {self.protocol}) and BombSquad 1.8 can't seek it")
         return False
 
+    RING_SIZE = 90
+    FOV = 40.0
+    PAD_D = 84.0
+    PAD_C = (60.0, 183.0)
+    PAD_TRAVEL = 0.3 * 84.0
+
+    RING = 44.0
+    RT = 0.18
+    LONG = 0.5
+    rg = None
+    rt = None
+
+    def ring_down(self, x, y):
+        width, height = self.screen_size
+        c = (min(max(x, 0.0), 1.0) * width, min(max(y, 0.0), 1.0) * height)
+        r = self.rg
+        if r is None:
+            self.rg = {'c': list(c), 'g': c, 'a': 0.0, 'd': 1, 'w': None, 's': 1.0}
+        else:
+            r.update(g=c, d=1, s=1.0)
+        if self.rt is None:
+            self.rt = bui.AppTimer(1 / 60, self.ring_step, repeat=True)
+
+    def ring_move(self, x, y):
+        r = self.rg
+        if r is not None and r['d'] > 0:
+            width, height = self.screen_size
+            r['g'] = (min(max(x, 0.0), 1.0) * width, min(max(y, 0.0), 1.0) * height)
+
+    def ring_up(self):
+        if self.rg is not None:
+            self.rg['d'] = -1
+
+    def ring_kill(self):
+        self.rt = None
+        r, self.rg = self.rg, None
+        w = r and r['w']
+        if w is not None and w.exists():
+            w.delete()
+
+    def ring_step(self):
+        r = self.rg
+        if r is None:
+            self.ring_kill()
+            return
+        r['a'] = min(1.0, max(0.0, r['a'] + r['d'] / 60.0 / self.RT))
+        if r['d'] < 0 and r['a'] <= 0.0:
+            self.ring_kill()
+            return
+        c, g = r['c'], r['g']
+        c[0] += (g[0] - c[0]) * 0.35
+        c[1] += (g[1] - c[1]) * 0.35
+        pr = self.cam_pr
+        if r['d'] > 0 and pr and not pr['drag']:
+            p = min(1.0, (time() - pr['t']) / self.LONG)
+            e = p * p * (3.0 - 2.0 * p)
+            r['s'] += (1.0 - 0.45 * e - r['s']) * 0.35
+        else:
+            r['s'] += (1.0 - r['s']) * 0.25
+        e = 1.0 - (1.0 - r['a']) ** 3
+        sz = self.RING * r['s'] * (1.3 - 0.3 * e)
+        pos = (c[0] - sz / 2, c[1] - sz / 2)
+        w = r['w']
+        if w is not None and w.exists():
+            bui.imagewidget(w, position=pos, size=(sz, sz), opacity=0.9 * e)
+        elif self.parent.exists():
+            r['w'] = bui.imagewidget(
+                parent=self.parent, texture=bui.gettexture('circleOutline'),
+                position=pos, size=(sz, sz), color=(1.0, 1.0, 1.0), opacity=0.9 * e)
+
+    def cam_icon_ops(self):
+        return (0.9, 0.8) if self.cam_on else (0.45, 0.4)
+
+    CAM_Y = 132
+
+    def cam_button(self):
+        width = self.screen_size[0]
+        cx, cy = width - 80, self.CAM_Y
+        self.cam_btn = self.create_button(
+            p=self.parent, pos=(cx, cy), size=(50, 50), color=self.COL14,
+            opacity=1 if self.cam_on else 0.5, oac=self.toggle_cam
+        )
+        bo, to = self.cam_icon_ops()
+        tex = bui.gettexture('circle')
+        self.cam_icons = []
+        for d, col, o in ((34, self.PAD_GREY, bo), (17, (0, 0, 0), to)):
+            self.cam_icons.append(bui.imagewidget(
+                parent=self.parent, texture=tex, color=col, opacity=o,
+                position=(cx + 25 - d / 2, cy + 25 - d / 2), size=(d, d)))
+        self.cam_widgets = [self.cam_btn, *self.cam_icons]
+        return self.cam_widgets
+
+    def focus_geom(self):
+        width, height = self.screen_size
+        y0 = self.CAM_Y + 54
+        return width - 80, y0, min(130, height - 64 - y0)
+
+    def focus_span(self):
+        x0, y0, h = self.focus_geom()
+        return y0 + 24, y0 + h - 12
+
+    def focus_panel(self):
+        x0, y0, h = self.focus_geom()
+        white = bui.gettexture('white')
+        if self.cam_man:
+            d = sqrt(sum((self.gt[i] - self.gp[i]) ** 2 for i in range(3)))
+        else:
+            p, t = _ba.get_camera_position(), _ba.get_camera_target()
+            d = sqrt(sum((t[i] - p[i]) ** 2 for i in range(3)))
+        self.focus_frac = min(max(log(max(d, 2.0) / 2.0) / log(40.0), 0.0), 1.0)
+        bg = bui.imagewidget(parent=self.parent, texture=white, color=self.COL14,
+                             opacity=0.6, position=(x0, y0), size=(50, h))
+        lo, hi = self.focus_span()
+        track = bui.imagewidget(parent=self.parent, texture=white, color=self.COL15,
+                                opacity=0.4, position=(x0 + 23.5, lo), size=(3, hi - lo))
+        label = bui.textwidget(parent=self.parent, position=(x0, y0), size=(50, 24),
+                               h_align='center', v_align='center', scale=0.5,
+                               color=self.COL15, text='Focus', maxwidth=46)
+        self.focus_knob = bui.imagewidget(parent=self.parent, texture=bui.gettexture('circle'),
+                                          color=self.COL15, opacity=0.9,
+                                          position=(x0 + 15, 0), size=(20, 20))
+        self.focus_widgets = [bg, track, self.focus_knob, label]
+        self.focus_draw()
+        return self.focus_widgets
+
+    def focus_draw(self):
+        if self.focus_knob.exists():
+            lo, hi = self.focus_span()
+            bui.imagewidget(self.focus_knob, position=(
+                self.focus_geom()[0] + 15, lo + self.focus_frac * (hi - lo) - 10))
+
+    def focus_hit(self, x, y):
+        width, height = self.screen_size
+        x0, y0, h = self.focus_geom()
+        px, py = x * width, y * height
+        return x0 <= px <= x0 + 50 and y0 <= py <= y0 + h
+
+    def focus_set(self, y):
+        lo, hi = self.focus_span()
+        self.focus_frac = min(max((y * self.screen_size[1] - lo) / (hi - lo), 0.0), 1.0)
+        dist = 2.0 * 40.0 ** self.focus_frac
+        f = self._n([self.gt[i] - self.gp[i] for i in range(3)])
+        self.gt = [self.gp[i] + f[i] * dist for i in range(3)]
+        self.focus_draw()
+
+    def cam_reset(self):
+        self.cam_man = False
+        self.cam_timer = None
+        self.camera_look = None
+        self.cam_pr = None
+        self.focus_active = False
+        _ba.set_camera_manual(False)
+
+    def toggle_cam(self):
+        self.cam_on = not self.cam_on
+        old = self.cam_widgets + self.focus_widgets
+        ids = {id(w) for w in old}
+        self.ui_widgets[:] = [w for w in self.ui_widgets if id(w) not in ids]
+        for w in old:
+            if w.exists():
+                w.delete()
+        self.cam_widgets, self.focus_widgets = [], []
+        if self.cam_on:
+            self.pad_make()
+        else:
+            self.pad_kill()
+            self.ring_kill()
+            self.cam_reset()
+        if self.ui_visible:
+            self.ui_widgets.extend(self.cam_button())
+            if self.cam_on:
+                self.ui_widgets.extend(self.focus_panel())
+
+    def ring_allowed(self, x, y):
+        if not self.cam_on:
+            return False
+        if self.ui_visible and self.fade_timer is None:
+            py = y * self.screen_size[1]
+            return self.BOTTOM_BAR <= py <= self.screen_size[1] - 70
+        return True
+
+    def cam_start(self):
+        if self.cam_man:
+            return
+        self.cam_man = True
+        self.camera_look = None
+        _ba.set_camera_manual(True)
+        self.cp = list(_ba.get_camera_position())
+        self.ct = list(_ba.get_camera_target())
+        self.gp, self.gt = list(self.cp), list(self.ct)
+        self.cam_timer = bui.AppTimer(1 / 60, self.cam_step, repeat=True)
+
+    @staticmethod
+    def _n(v):
+        l = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+        return [v[0] / l, v[1] / l, v[2] / l]
+
+    def cam_step(self):
+        v = self.pad_v
+        if v and v[0] * v[0] + v[1] * v[1] >= 1e-4:
+            f = self._n([self.gt[i] - self.gp[i] for i in range(3)])
+            r = self._n([-f[2], 0.0, f[0]])
+            k = 8.4 / 60.0
+            mv = [(f[i] * v[1] + r[i] * v[0]) * k for i in range(3)]
+            self.gp = [self.gp[i] + mv[i] for i in range(3)]
+            self.gt = [self.gt[i] + mv[i] for i in range(3)]
+        moved = False
+        for cur, goal in ((self.cp, self.gp), (self.ct, self.gt)):
+            for i in range(3):
+                d = goal[i] - cur[i]
+                if abs(d) > 1e-4:
+                    cur[i] += d * 0.18
+                    moved = True
+        if moved:
+            _ba.set_camera_position(*self.cp)
+            _ba.set_camera_target(*self.ct)
+
+    def cam_press(self, x, y):
+        self.cam_start()
+        d = [self.gt[i] - self.gp[i] for i in range(3)]
+        dist = sqrt(sum(c * c for c in d)) or 1.0
+        self.cam_pr = {
+            'x': x, 'y': y, 't': time(), 'drag': False, 'dist': dist,
+            'yaw': atan2(d[0], d[2]),
+            'pitch': asin(max(-1.0, min(1.0, d[1] / dist))),
+        }
+
+    def cam_drag(self, x, y):
+        pr = self.cam_pr
+        if not pr:
+            return
+        dx, dy = x - pr['x'], y - pr['y']
+        if not pr['drag']:
+            if dx * dx + dy * dy < 0.0004:
+                return
+            pr['drag'] = True
+        width, height = self.screen_size
+        half = tan(radians(self.FOV) / 2)
+        hf = 2 * atan2(half * width / height, 1.0)
+        vf = radians(self.FOV)
+        yaw = pr['yaw'] + dx * hf
+        pitch = max(-1.4, min(1.4, pr['pitch'] - dy * vf))
+        d = pr['dist']
+        self.gt = [
+            self.gp[0] + d * sin(yaw) * cos(pitch),
+            self.gp[1] + d * sin(pitch),
+            self.gp[2] + d * cos(yaw) * cos(pitch),
+        ]
+
+    def pad_make(self):
+        if self.pad_base is not None and self.pad_base.exists():
+            return
+        tex = bui.gettexture('circle')
+        D, (cx, cy) = self.PAD_D, self.PAD_C
+        self.pad_base = bui.imagewidget(
+            parent=self.parent, texture=tex, color=self.PAD_GREY, opacity=0.35,
+            position=(cx - D / 2, cy - D / 2), size=(D, D))
+        self.pad_thumb = bui.imagewidget(
+            parent=self.parent, texture=tex, color=(0, 0, 0), opacity=0.35,
+            position=(cx - D / 4, cy - D / 4), size=(D / 2, D / 2))
+
+    def pad_kill(self):
+        self.pad_active = False
+        self.pad_v = None
+        for w in (self.pad_base, self.pad_thumb):
+            if w is not None and w.exists():
+                w.delete()
+        self.pad_base = self.pad_thumb = None
+
+    def pad_hit(self, x, y):
+        width, height = self.screen_size
+        cx, cy = self.PAD_C
+        return ((x * width - cx) ** 2 + (y * height - cy) ** 2) ** 0.5 <= self.PAD_D / 2 + 4.0
+
+    def pad_set(self, x, y):
+        width, height = self.screen_size
+        cx, cy = self.PAD_C
+        sx = (x * width - cx) / self.PAD_TRAVEL
+        sy = (y * height - cy) / self.PAD_TRAVEL
+        n = (sx * sx + sy * sy) ** 0.5
+        if n > 1.0:
+            sx, sy = sx / n, sy / n
+        self.pad_v = (sx, sy)
+        self.pad_draw(sx, sy)
+
+    def pad_draw(self, sx, sy):
+        w = self.pad_thumb
+        if w is not None and w.exists():
+            r = self.PAD_D / 4
+            bui.imagewidget(w, position=(self.PAD_C[0] + sx * self.PAD_TRAVEL - r,
+                                         self.PAD_C[1] + sy * self.PAD_TRAVEL - r))
+
+    def pad_end(self):
+        self.pad_active = False
+        self.pad_v = None
+        self.pad_draw(0.0, 0.0)
+
+    def touch_down(self, x, y):
+        self.poke()
+        if self.cam_on and self.ui_visible and self.focus_hit(x, y):
+            self.focus_active = True
+            self.cam_start()
+            self.focus_set(y)
+            return
+        cam = self.ring_allowed(x, y)
+        self.tap_show = not self.ui_visible
+        if cam:
+            if self.ui_visible and self.fade_timer is None:
+                self.fade_ui()
+        elif self.fade_timer is not None:
+            self.cancel_fade()
+        self.ring_ok = cam
+        if cam and self.pad_hit(x, y):
+            self.ring_ok = False
+            self.pad_active = True
+            self.cam_start()
+            self.pad_set(x, y)
+            return
+        if cam:
+            self.ring_down(x, y)
+            self.cam_press(x, y)
+        self.press = (x, y, time())
+        self.moved = False
+        self.scrub_press(x, y)
+
+    def tap(self, x):
+        self.single_tap()
+
+    def single_tap(self):
+        self.tap_timer = None
+        if self.in_cinema:
+            return
+        if self.cam_on and self.ring_ok and not self.tap_show:
+            return
+        if self.ui_visible and self.fade_timer is None:
+            self.fade_ui()
+        else:
+            self.cancel_fade() if self.fade_timer is not None else self.create_ui()
+
+    def touch_move(self, x, y):
+        self.poke()
+        if self.focus_active:
+            self.focus_set(y)
+            return
+        if self.pad_active:
+            self.pad_set(x, y)
+            return
+        if self.ring_ok and self.cam_on:
+            self.ring_move(x, y)
+            self.cam_drag(x, y)
+        self.scrub_drag(x, y)
+        if self.press is not None:
+            width, height = self.screen_size
+            if abs(x - self.press[0]) * width > 20 or abs(y - self.press[1]) * height > 20:
+                self.moved = True
+
+    def touch_up(self):
+        self.ring_up()
+        self.cam_pr = None
+        if self.focus_active:
+            self.focus_active = False
+            self.poke()
+            return
+        if self.pad_active:
+            self.pad_end()
+            self.press = None
+            self.poke()
+            return
+        was_scrubbing = self.scrubbing
+        self.scrub_release()
+        press, self.press = self.press, None
+        self.poke()
+        if press is not None and not was_scrubbing and not self.moved and time() - press[2] < 0.4:
+            self.tap(press[0])
+
+    def scrub_basis(self):
+        if self.scanning:
+            return self.estimated_duration if self.estimate_ready else None
+        return self.duration_sec or None
+
+    def scrub_press(self, x, y):
+        if not self.ui_visible:
+            return
+        width, height = self.screen_size
+        px, py = x * width, y * height
+        if not (self.BAR_X - 20 <= px <= self.BAR_X + self.progress_width + 20 and 60 <= py <= 118):
+            return
+        if not self.check_can_seek():
+            return
+        if self.scrub_basis() is None:
+            return
+        self.scrubbing = True
+        white = bui.gettexture('black')
+        self.scrub_widgets = [
+            bui.imagewidget(parent=self.parent, texture=white,
+                            opacity=0.6, size=(84, 24), position=(0, 114)),
+            bui.textwidget(parent=self.parent, h_align='center', v_align='center', color=self.COL15,
+                           scale=0.8, maxwidth=80, position=(0, 114), size=(84, 24), text=''),
+        ]
+        self.scrub_drag(x, y)
+
+    def scrub_drag(self, x, y):
+        if not self.scrubbing:
+            return
+        frac = min(max((x * self.screen_size[0] - self.BAR_X) / self.progress_width, 0.0), 1.0)
+        self.scrub_frac = frac
+        self.cur_label = format_time(frac * self.scrub_basis())
+        if self.scrub_widgets:
+            cx = min(max(self.BAR_X + frac * self.progress_width, 42), self.screen_size[0] - 42)
+            bui.imagewidget(self.scrub_widgets[0], position=(cx - 42, 114))
+            bui.textwidget(self.scrub_widgets[1], position=(cx - 42, 114), text=self.cur_label)
+        try:
+            self.set_progress(frac)
+            bui.imagewidget(self.nub, opacity=0.8)
+            self.refresh_time()
+        except ReferenceError:
+            pass
+
+    def set_progress(self, frac):
+        width = frac * self.progress_width
+        bui.imagewidget(self.nub, position=(self.nub_pos[0] + width, self.nub_pos[1]))
+        bui.imagewidget(self.played_bar, size=(width, 6))
+
+    def scrub_release(self):
+        if not self.scrubbing:
+            return
+        self.scrubbing = False
+        self.scrub_clear()
+        try:
+            bui.imagewidget(self.nub, opacity=0.4)
+        except ReferenceError:
+            pass
+        self.jump(self.scrub_frac)
+
+    def scrub_clear(self):
+        for w in self.scrub_widgets:
+            if w.exists():
+                w.delete()
+        self.scrub_widgets = []
+
     def jump(self, percent):
-        """Jump with WYSIWYG behavior - percent is based on the ESTIMATED duration while buffering"""
         if not self.check_can_seek():
             return
         if self.scanning and not self.estimate_ready:
-            self.show_message('Estimating...', 'Duration not known yet', self.COL2, self.COL3)
             return
-        # Calculate target time based on ESTIMATED duration (what user sees on bar)
         if self.scanning:
             target_time = self.estimated_duration * percent
         else:
@@ -1177,12 +1421,7 @@ class Player:
         self.fix_pause()
 
     def exit(self):
-        if getattr(self, 'exit_ready', 0):
-            self.confirm_exit()
-            return
-        self.show_message('Exit', 'Press again to confirm', self.COL0, self.COL1)
-        self.exit_ready = True
-        self.exit_timer = bui.AppTimer(1.5, CallPartial(setattr, self, 'exit_ready', False))
+        self.confirm_exit()
 
     def confirm_exit(self):
         bui.fade_screen(0, time=0.75, endcall=CallPartial(bui.fade_screen, 1, time=0.75))
@@ -1194,45 +1433,19 @@ class Player:
         _ba.set_camera_manual(False)
 
     def update_progress_ui(self):
-        """Modified to handle scanning state with growing progress bar"""
+        if self.scrubbing:
+            return
         elapsed = self.replay_time - self.start_time
-
-        # Determine the current max duration to check against
-        if self.scanning:
-            max_duration = self.estimated_duration if self.estimate_ready else None
-        elif self.duration_sec:
-            max_duration = self.duration_sec
-        else:
-            max_duration = None
-
-        # Check if elapsed exceeds duration and loop if needed
-        if max_duration and elapsed >= max_duration:
+        basis = self.scrub_basis()
+        if basis and elapsed >= basis:
             self.loop()
-            elapsed = 0  # Reset elapsed after loop
-
-        nub_x, nub_y = self.nub_pos
-
-        # Calculate progress
-        if self.scanning and not self.estimate_ready:
-            progress = 0  # hold the nub at the start until the estimate can be trusted
-        elif self.scanning:
-            # Use estimated duration for progress bar
-            if elapsed < self.estimated_duration:
-                progress = (elapsed / self.estimated_duration) * self.progress_width
-            else:
-                # Cap at 100% if somehow elapsed exceeds estimate
-                progress = self.progress_width
-        elif not self.duration_sec:
-            # Fallback if scan failed
-            progress = min(elapsed / max(elapsed, 1) * self.progress_width *
-                           0.1, self.progress_width * 0.1)
-        else:
-            # Normal progress calculation, cap at 100%
-            progress = min((elapsed / self.duration_sec) * self.progress_width, self.progress_width)
-
+            elapsed = 0
+        if not self.ui_visible:
+            return
+        self.cur_label = format_time(max(elapsed, 0))
         try:
-            bui.imagewidget(self.nub, position=(nub_x + progress, nub_y))
-            bui.textwidget(self.current_time_text, text=format_time(elapsed))
+            self.set_progress(max(min(elapsed / basis, 1.0), 0.0) if basis else 0.0)
+            self.refresh_time()
         except ReferenceError:
             pass
 
@@ -1246,7 +1459,7 @@ class Player:
     def create_button(self, label='', p=None, oac=None, pos=None, texture='white', **kwargs):
         return bui.buttonwidget(
             parent=p,
-            on_activate_call=oac,
+            on_activate_call=lambda: (self.poke(), oac()),
             position=pos,
             label=label,
             texture=bui.gettexture(texture),
@@ -1255,7 +1468,6 @@ class Player:
         )
 
 
-# Tools
 def return_to_menu(): return bui.app.classic.return_to_main_menu_session_gracefully(reset_ui=False)
 def show_warning(text): return (bui.getsound('block').play()
                                 or 1) and bui.screenmessage(text, color=(1, 1, 0))
@@ -1314,8 +1526,6 @@ class _Huffman:
     _T = None
 
     def _tables(self):
-        """Lookup tables over a 16 bit window (flag bit + <=15 bit code): for every
-        window, all complete symbols it holds and the bits they use. Built once."""
         T = type(self)._T
         if T is not None:
             return T
@@ -1360,13 +1570,13 @@ class _Huffman:
         out = bytearray()
         bit = 0
         lim = bl - 16
-        while bit <= lim:  # fast path: whole 16 bit window is real data
+        while bit <= lim:
             bi = bit >> 3
             w = ((p[bi] | p[bi+1] << 8 | p[bi+2] << 16) >> (bit & 7)) & 0xFFFF
             out += M[w]
             bit += ML[w]
         nodes = self.nodes
-        while bit < bl:  # tail (<16 bits), bit exact like the original decoder
+        while bit < bl:
             if (p[bit >> 3] >> (bit & 7)) & 1:
                 bit += 1
                 n = 510
@@ -1384,13 +1594,9 @@ class _Huffman:
                 out.append((p[bi] if bb == 0 else (p[bi] >> bb) | (p[bi+1] << (8 - bb))) & 255)
                 bit += 8
         return bytes(out)
-# 1.8 replay format: protocol >= 39 adds an asset-package listing after the
-# 6 byte header; protocol >= 44 uses varint command lengths + zigzag varint
-# ints and may fold time steps into commands 65 / 67.
 
 
 def _brp_header(f):
-    """Read header from file at 0; returns (compact, data_offset, version)."""
     head = f.read(6)
     if len(head) < 6 or unpack('<I', head[:4])[0] != 83749:
         raise ValueError('not a brp file')
@@ -1446,14 +1652,13 @@ def _brp_commands(raw, compact):
 
 
 def _brp_step_ms(cmd, compact):
-    """ms of time advanced by one command (0 if it is not a time command)."""
     try:
         c = cmd[0]
         if c == 0:
             return _brp_zz(cmd, 1)[0] if compact else unpack('<i', cmd[1:5])[0]
-        if compact and c == 65:  # step scene graph + time step
+        if compact and c == 65:
             return _brp_zz(cmd, _brp_zz(cmd, 1)[1])[0]
-        if compact and c == 67:  # time step + step scene graph + time step
+        if compact and c == 67:
             pre, p = _brp_zz(cmd, 1)
             return pre + _brp_zz(cmd, _brp_zz(cmd, p)[1])[0]
     except Exception:
@@ -1462,8 +1667,6 @@ def _brp_step_ms(cmd, compact):
 
 
 def _brp_scan_ms(raw, compact):
-    """Total ms advanced by all commands of one type-1 message. Same result as
-    summing _brp_step_ms over _brp_commands, but only parses time commands."""
     total, off, n = 0, 1, len(raw)
     while off < n:
         if compact:
@@ -1654,10 +1857,6 @@ class View:
         bui.containerwidget(edit=root, selected_child=scroll)
 
     def select(self, name):
-        # Selection can still move while the tab is being torn down,
-        # after our text widgets are gone.
-        if not self.name_text or not self.path_text:
-            return
         self.selected = name
         bui.textwidget(edit=self.name_text, text=name, color=self.WHITE)
         bui.textwidget(
