@@ -3595,7 +3595,9 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             root_widget=bui.containerwidget(
                 size=(width, height + title_band),
                 toolbar_visibility="menu_minimal",
-                scale=_by_scale(2.1, 1.5, 1.0),
+                # 1.7 rather than the popup's 2.1 at small scale, where the
+                # window has to fit the screen with all of it showing.
+                scale=_by_scale(1.7, 1.5, 1.0),
             ),
             transition=transition,
             origin_widget=origin_widget,
@@ -3610,7 +3612,9 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             title_y = (height - extra_rows) * 0.9 + extra_rows + title_band
             self._back_button = bui.buttonwidget(
                 parent=self._root_widget,
-                position=(12, title_y - 24),
+                # Level with the title, clear of the window's rounded
+                # corner and of the ChangeLog button below.
+                position=(25, title_y - 26),
                 size=(60, 60),
                 scale=0.8,
                 label=_charstr(babase.SpecialChar.BACK),
