@@ -4,9 +4,9 @@
     "1.2.5": {
       "api_version": 9,
       "min_engine_build": 0,
-      "commit_sha": "2fc56e62",
+      "commit_sha": "827cec69",
       "released_on": "16-12-2026",
-      "md5sum": "8dfabef6e15cd3c96c1a722e7570f329"
+      "md5sum": "f3da1d24de911a63dec717ac3d7e95fa"
     },
     "1.2.4": {
       "api_version": 9,
