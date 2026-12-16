@@ -327,14 +327,25 @@ class Network:
     # _resolve_over_https()) rather than the system resolver. Set from
     # Setting.DNS_OVER_HTTPS at launch and when the settings are saved.
     use_dns_over_https = False
-    _DOH_SERVER = "dns.google"
-    # Google's JSON API for DNS over HTTPS.
-    _DOH_URL = "https://dns.google/resolve?name={name}&type={type}"
-    # dns.google's published addresses, dialled directly so that no part
-    # of a lookup goes through the system resolver. TLS still checks the
-    # certificate against dns.google.
-    _DOH_SERVER_ADDRESSES = ("8.8.8.8", "8.8.4.4",
-                             "2001:4860:4860::8888", "2001:4860:4860::8844")
+    # Public DNS over HTTPS servers with a JSON API, tried in this order
+    # until one answers. Each maps to its query path and its published
+    # addresses, which are dialled directly so that no part of a lookup
+    # goes through the system resolver. TLS still checks each server's
+    # certificate against its name.
+    _DOH_SERVERS = {
+        "dns.google": ("/resolve", (
+            "8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844")),
+        "cloudflare-dns.com": ("/dns-query", (
+            "1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")),
+        "dns.adguard-dns.com": ("/resolve", (
+            "94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff")),
+    }
+    # The server that last answered, tried first next time, so one that's
+    # blocked only costs a timeout once.
+    _doh_server = "dns.google"
+    # Seconds a server gets before the next is tried. They answer in well
+    # under one, and a lookup waits for this on each server that's blocked.
+    DOH_TIMEOUT = 5
     # Host -> (addresses, time.monotonic() they expire at).
     _doh_cache = {}
 
@@ -611,13 +622,14 @@ class Network:
 
     @classmethod
     def _resolve_over_https(cls, host):
-        """`host`'s IPv4 and IPv6 addresses from dns.google, or None.
+        """`host`'s IPv4 and IPv6 addresses over DNS over HTTPS, or None.
 
-        Answers are kept for as long as their TTL says. Runs on a network
-        worker, as part of connecting.
+        Asks the _DOH_SERVERS in turn, starting with the one that last
+        answered, until one does. Answers are kept for as long as their
+        TTL says. Runs on a network worker, as part of connecting.
         """
-        if host == cls._DOH_SERVER:
-            return cls._DOH_SERVER_ADDRESSES
+        if host in cls._DOH_SERVERS:
+            return cls._DOH_SERVERS[host][1]
         try:
             ipaddress.ip_address(host)
         except ValueError:
@@ -629,27 +641,48 @@ class Network:
         if cached is not None and cached[1] > time.monotonic():
             return cached[0]
 
+        servers = sorted(cls._DOH_SERVERS, key=lambda server: server != cls._doh_server)
+        for server in servers:
+            try:
+                addresses, ttl = cls._query_doh_server(server, host)
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                # URLError and timeouts are OSErrors; ValueError is bad JSON.
+                logger.warning("DNS over HTTPS lookup of %s with %s failed: %s", host, server, e)
+                continue
+            cls._doh_server = server
+            if not addresses:
+                # An answer all the same (no such host, say): the next
+                # server would say the same.
+                return None
+            cls._doh_cache[host] = (addresses, time.monotonic() + max(ttl, 30))
+            return addresses
+        return None
+
+    @classmethod
+    def _query_doh_server(cls, server, host):
+        """Ask one DNS over HTTPS server for `host`'s A and AAAA records.
+
+        Returns the addresses and the shortest TTL among them; raises if
+        the server can't be reached or doesn't answer properly.
+        """
+        path = cls._DOH_SERVERS[server][0]
         addresses = []
         ttl = None
         for record_type in (1, 28):  # A, AAAA
-            url = cls._DOH_URL.format(name=urllib.parse.quote(host), type=record_type)
-            try:
-                with cls.urlopen(url) as response:
-                    answer = json.loads(response.read())
-            except (OSError, ValueError, http.client.HTTPException) as e:
-                # URLError and timeouts are OSErrors; ValueError is bad JSON.
-                logger.warning("DNS over HTTPS lookup of %s failed: %s", host, e)
-                continue
+            request = urllib.request.Request(
+                f"https://{server}{path}?name={urllib.parse.quote(host)}&type={record_type}",
+                # Cloudflare answers in JSON only when asked to.
+                headers={"Accept": "application/dns-json"},
+            )
+            with cls.urlopen(request, timeout=cls.DOH_TIMEOUT) as response:
+                answer = json.loads(response.read())
             # An answer can include CNAME records (type 5) on the way.
             for record in answer.get("Answer", ()):
                 if record.get("type") == record_type:
                     addresses.append(record["data"])
                     record_ttl = record.get("TTL", 300)
                     ttl = record_ttl if ttl is None else min(ttl, record_ttl)
-        if not addresses:
-            return None
-        cls._doh_cache[host] = (addresses, time.monotonic() + max(ttl, 30))
-        return addresses
+        return addresses, ttl
 
 
 def partial_format(string_template, **kwargs):

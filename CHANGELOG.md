@@ -11,11 +11,11 @@
 - Fixed the game reporting a fatal error when closed while the plugin
   manager was downloading something
 - New "Use DNS over HTTPS" setting, off by default: the plugin manager
-  looks up its servers through Google's DNS over HTTPS instead of your
-  network's DNS, getting past DNS blocks such as Jio's on
-  raw.githubusercontent.com. It replaces the DNS block workaround, which
-  was always on, so if the plugin list doesn't load on such a network,
-  turn this on in the plugin manager's settings
+  looks up its servers through Google's, Cloudflare's or AdGuard's DNS
+  over HTTPS instead of your network's DNS, getting past DNS blocks such
+  as Jio's on raw.githubusercontent.com. It replaces the DNS block
+  workaround, which was always on, so if the plugin list doesn't load on
+  such a network, turn this on in the plugin manager's settings
 - Settings opens as a window of its own, with a back button, instead
   of a popup over the plugin list
 - On small screens the plugin manager and its settings fill the whole
