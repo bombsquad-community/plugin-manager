@@ -2,6 +2,19 @@
 
 <!-- line length=80 columns -->
 
+### 1.2.5 (16-12-2026)
+
+- Fixed the plugin list taking minutes to load, or not loading at all,
+  on networks where IPv6 doesn't work: a server's addresses are now
+  tried side by side instead of waiting 10 seconds on each one that
+  doesn't answer
+- Fixed the game reporting a fatal error when closed while the plugin
+  manager was downloading something
+- The DNS block workaround, for internet providers such as Jio that
+  block raw.githubusercontent.com, is now off by default. If the plugin
+  list doesn't load on such a network, turn on "DNS Block Workaround"
+  in the plugin manager's settings
+
 ### 1.2.4 (15-12-2026)
 
 - Fixed enabling, installing or updating a plugin with minigames on

@@ -9,6 +9,10 @@ import urllib.error
 import urllib.request
 import http.client
 import socket
+import selectors
+import errno
+import time
+import itertools
 import json
 
 import re
@@ -69,7 +73,7 @@ except (ImportError, AttributeError):
 # meant for engine bugs. On older builds it's just a named logger.
 logger = logging.getLogger("ba.user.pluginmanager")
 
-PLUGIN_MANAGER_VERSION = "1.2.4"
+PLUGIN_MANAGER_VERSION = "1.2.5"
 
 # Oldest BombSquad build (babase.app.env.engine_build_number) this release
 # runs on. CI copies it into this version's index.json entry, and plugin
@@ -96,10 +100,20 @@ HEADERS = {
 PLUGIN_DIRECTORY = babase.app.env.python_directory_user
 
 NETWORK_REQUEST_TIMEOUT = 10  # seconds
+# Seconds to wait before also trying a host's next address while the
+# earlier ones are still connecting (RFC 8305's connection attempt delay).
+CONNECT_ATTEMPT_DELAY = 0.25
+# Seconds app shutdown waits for network requests to end. The engine
+# reports a fatal error once a shutdown task passes 12.
+NETWORK_SHUTDOWN_GRACE = 5
 
 # The plugin manager's own entry in the game's config. StartupTasks
 # creates and fills it in on every launch (see setup_config()).
 CONFIG_KEY = "Community Plugin Manager"
+
+# The setting that turns DNSBlockWorkaround on. Off unless the player
+# turns it on, since it only helps on networks that block GitHub.
+DNS_BLOCK_WORKAROUND_SETTING = "DNS Block Workaround"
 
 # Consecutive failed self-updates (kept in the config) before the player
 # is told to reinstall by hand.
@@ -130,6 +144,12 @@ _network_pool = concurrent.futures.ThreadPoolExecutor(
     max_workers=4,
     thread_name_prefix="PluginManagerNetwork",
 )
+
+# Set at app shutdown so requests stop rather than start or keep connecting.
+_network_shutting_down = threading.Event()
+# The HTTP connections requests have open, so shutdown can close them.
+_open_connections = weakref.WeakSet()
+_open_connections_lock = threading.Lock()
 
 
 open_popups = []
@@ -258,6 +278,152 @@ def network_errors_as_urlerror():
         raise urllib.error.URLError(e) from e
 
 
+def _create_connection(address, timeout=NETWORK_REQUEST_TIMEOUT, source_address=None):
+    """socket.create_connection(), racing a host's addresses.
+
+    socket.create_connection() tries the addresses one after another and
+    gives each the full timeout, so a host whose first addresses can't be
+    reached takes a timeout for each of them. raw.githubusercontent.com
+    lists four IPv6 addresses first, and on a network where IPv6 is
+    broken every request waited 40 seconds before reaching IPv4. Here
+    another attempt starts every CONNECT_ATTEMPT_DELAY seconds, with the
+    address families taking turns, the first to connect is used, and
+    `timeout` bounds the whole connect rather than each attempt.
+    """
+    host, port = address
+    if not isinstance(timeout, (int, float)):
+        # socket._GLOBAL_DEFAULT_TIMEOUT, when no timeout was given.
+        timeout = NETWORK_REQUEST_TIMEOUT
+    # Looked up on the module at call time, so DNSBlockWorkaround applies.
+    addrinfos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    by_family = {}
+    for addrinfo in addrinfos:
+        by_family.setdefault(addrinfo[0], []).append(addrinfo)
+    to_try = [addrinfo
+              for turn in itertools.zip_longest(*by_family.values())
+              for addrinfo in turn if addrinfo is not None]
+    in_progress = {0, errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK,
+                   getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)}
+
+    deadline = time.monotonic() + timeout
+    next_attempt = 0.0
+    selector = selectors.DefaultSelector()
+    connecting = []
+    errors = []
+    connected = None
+    try:
+        while connected is None:
+            if _network_shutting_down.is_set():
+                raise OSError("The game is shutting down.")
+            now = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError(f"Timed out connecting to {host}:{port}.")
+            if to_try and (now >= next_attempt or not connecting):
+                family, type_, proto, _, sockaddr = to_try.pop(0)
+                next_attempt = now + CONNECT_ATTEMPT_DELAY
+                sock = socket.socket(family, type_, proto)
+                try:
+                    sock.setblocking(False)
+                    if source_address:
+                        sock.bind(source_address)
+                    result = sock.connect_ex(sockaddr)
+                    if result not in in_progress:
+                        raise OSError(result, os.strerror(result))
+                except OSError as e:
+                    errors.append(e)
+                    sock.close()
+                    continue
+                connecting.append(sock)
+                selector.register(sock, selectors.EVENT_WRITE)
+                continue
+            if not connecting:
+                raise errors[0]
+            wait_until = min(deadline, next_attempt) if to_try else deadline
+            # Wake at least every 0.25s to notice the game shutting down.
+            wait = min(max(wait_until - now, 0), 0.25)
+            # Writable means the connect finished, either way: SO_ERROR says
+            # which. (On Windows, selectors folds failed connects in too.)
+            for key, _ in selector.select(wait):
+                sock = key.fileobj
+                selector.unregister(sock)
+                connecting.remove(sock)
+                result = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if result == 0 and connected is None:
+                    connected = sock
+                else:
+                    if result != 0:
+                        errors.append(OSError(result, os.strerror(result)))
+                    sock.close()
+    finally:
+        for sock in connecting:
+            sock.close()
+        selector.close()
+    connected.settimeout(timeout)
+    return connected
+
+
+class _RacingConnectMixin:
+    """An HTTP(S) connection that connects with _create_connection()."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _create_connection
+
+    def connect(self):
+        with _open_connections_lock:
+            _open_connections.add(self)
+        super().connect()
+
+
+class _HTTPConnection(_RacingConnectMixin, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConnection(_RacingConnectMixin, http.client.HTTPSConnection):
+    pass
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._context)
+
+
+# Used instead of urllib.request.urlopen() for every request made here.
+# build_opener() keeps its other default handlers (proxies, redirects).
+_url_opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
+
+
+def _urlopen(request, timeout=NETWORK_REQUEST_TIMEOUT):
+    return _url_opener.open(request, timeout=timeout)
+
+
+def _abort_network_requests():
+    """Make the requests in flight fail now, and any new ones at once.
+
+    Closing the connections' sockets ends reads that would otherwise
+    wait out NETWORK_REQUEST_TIMEOUT. socket.socket.shutdown() is called
+    directly because SSLSocket's own shutdown() also unwraps the TLS
+    layer under the worker that is still reading from it.
+    """
+    _network_shutting_down.set()
+    with _open_connections_lock:
+        connections = list(_open_connections)
+    for connection in connections:
+        sock = connection.sock
+        if sock is None:
+            continue
+        try:
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            # Not connected (yet, or any more).
+            pass
+
+
 def send_network_request(request):
     """Fetch `request` and return its full body as bytes.
 
@@ -267,7 +433,7 @@ def send_network_request(request):
     and raise outside network_errors_as_urlerror()'s reach.
     """
     with network_errors_as_urlerror():
-        with urllib.request.urlopen(request, timeout=NETWORK_REQUEST_TIMEOUT) as response:
+        with _urlopen(request) as response:
             return response.read()
 
 
@@ -280,7 +446,7 @@ def stream_network_response_to_file(request, file, md5sum=None, retries=3):
     chunk_size = 16 * 1024
     content = b""
     with network_errors_as_urlerror():
-        with urllib.request.urlopen(request, timeout=NETWORK_REQUEST_TIMEOUT) as response:
+        with _urlopen(request) as response:
             with open(file, "wb") as fout:
                 while True:
                     chunk = response.read(chunk_size)
@@ -354,6 +520,29 @@ class DNSBlockWorkaround:
     _original_getaddrinfo = None
 
     @classmethod
+    def set_enabled(cls, enabled):
+        """apply() or remove(), following the DNS_BLOCK_WORKAROUND_SETTING."""
+        if enabled:
+            cls.apply()
+        else:
+            cls.remove()
+
+    @classmethod
+    def remove(cls):
+        """Put the stock socket.getaddrinfo() back."""
+        if cls._original_getaddrinfo is None:
+            return
+        # Bound methods compare equal when they wrap the same function. If
+        # something has wrapped ours since, unwrapping would drop theirs,
+        # so ours stays in place and passes every lookup through instead.
+        if socket.getaddrinfo == cls._getaddrinfo:
+            socket.getaddrinfo = cls._original_getaddrinfo
+            cls._original_getaddrinfo = None
+        cls._enabled = False
+
+    _enabled = False
+
+    @classmethod
     def apply(cls):
         """Correct socket.getaddrinfo() instead of rebuilding the HTTP stack.
 
@@ -364,6 +553,7 @@ class DNSBlockWorkaround:
         IPv6 handling and error aggregation, and TLS still verifies
         against the hostname rather than whatever address we dialed.
         """
+        cls._enabled = True
         if cls._original_getaddrinfo is not None:
             # Already applied. Patching again would nest the wrapper.
             return
@@ -374,7 +564,7 @@ class DNSBlockWorkaround:
     def _getaddrinfo(cls, host, port, family=0, type=0, proto=0, flags=0):
         # Signature and argument names mirror socket.getaddrinfo(), which
         # callers pass both positionally and by keyword.
-        if host in cls._blockable_hosts:
+        if cls._enabled and host in cls._blockable_hosts:
             addresses = cls._addresses_to_dial(host)
             if addresses is not None:
                 # Re-resolving each literal address is just parsing; it
@@ -389,10 +579,7 @@ class DNSBlockWorkaround:
 
     @classmethod
     def _resolve_using_google_dns(cls, hostname):
-        response = urllib.request.urlopen(
-            f"https://dns.google/resolve?name={hostname}",
-            timeout=NETWORK_REQUEST_TIMEOUT,
-        )
+        response = _urlopen(f"https://dns.google/resolve?name={hostname}")
         response = response.read()
         response = json.loads(response)
         # Answers can include CNAME records (type 5) alongside the A (1) and
@@ -467,7 +654,8 @@ class StartupTasks:
             "Auto Update Plugin Manager": True,
             "Auto Update Plugins": True,
             "Auto Enable Plugins After Installation": True,
-            "Notify New Plugins": True
+            "Notify New Plugins": True,
+            DNS_BLOCK_WORKAROUND_SETTING: False,
         }
         settings = plugin_manager_config.setdefault("Settings", {})
 
@@ -3314,8 +3502,14 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
     async def draw_ui(self):
         b_text_color = (0.8, 0.8, 0.85)
         s = _by_scale(1.25, 1.27, 1.3)
+        text_scale = 0.7 * s
+        settings_row = 34 * text_scale
+        # The layout below was made for four settings. Each one past that
+        # makes the window a row taller, the space going between the
+        # checkboxes and the section under them, so both keep their place.
+        extra_rows = max(0, len(self.settings) - 4) * settings_row
         width = 380 * s
-        height = 150 + 150 * s
+        height = 150 + 150 * s + extra_rows
         # A band above the button row for the title, so the centred Custom
         # Sources button doesn't sit on it. Everything else is laid out from
         # `height` as before and keeps its distance from the bottom.
@@ -3327,7 +3521,6 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         discord_fg_color = (10 - 0.32, 10 - 0.39, 10 - 0.96)
         discord_bg_color = (0.525, 0.595, 1.458)
         github_bg_color = (0.23, 0.23, 0.23)
-        text_scale = 0.7 * s
         transition = 'in_scale'
         button_size = (32 * s, 32 * s)
         # index = await self._plugin_manager.get_index()
@@ -3339,7 +3532,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             scale_origin_stack_offset=self.scale_origin
         )
         _add_popup(self)
-        pos = height * 0.9
+        pos = (height - extra_rows) * 0.9 + extra_rows
         setting_title = "Settings"
         bui.textwidget(
             parent=self._root_widget,
@@ -3428,7 +3621,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                 scale=text_scale * 0.8
             )
             self.checkboxes.append(chk)
-            pos -= 34 * text_scale
+            pos -= settings_row
         bui.widget(
             self.checkboxes[0],
             up_widget=self._changelog_button
@@ -3443,7 +3636,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         )
         self._update_top_row_navigation()
 
-        pos = height - 200
+        pos = height - extra_rows - 200
         bui.textwidget(
             parent=self._root_widget,
             position=(width * 0.49, pos-5),
@@ -3618,6 +3811,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
     def save_settings_button(self):
         _plugman_config()["Settings"] = self.settings.copy()
         babase.app.config.commit()
+        DNSBlockWorkaround.set_enabled(self.settings[DNS_BLOCK_WORKAROUND_SETTING])
         self._ok()
         bui.getsound('gunCocking').play()
 
@@ -3979,8 +4173,10 @@ class EntryPoint(babase.Plugin):
         # Self-update first, so nothing optional below can keep the
         # plugin manager from fetching a release that fixes it. The DNS
         # workaround is plain Python and has to be in place before the
-        # first request.
-        DNSBlockWorkaround.apply()
+        # first request. setup_config() hasn't run yet, so the setting may
+        # not be in the config.
+        settings = babase.app.config.get(CONFIG_KEY, {}).get("Settings", {})
+        DNSBlockWorkaround.set_enabled(settings.get(DNS_BLOCK_WORKAROUND_SETTING, False))
         loop.create_task(StartupTasks().execute())
 
         # Then the optional pieces, each on its own so one breaking (an
@@ -3996,14 +4192,21 @@ class EntryPoint(babase.Plugin):
 
     @staticmethod
     async def _shutdown_network_pool() -> None:
-        """Drain _network_pool's workers so none outlive app shutdown.
+        """Stop the network requests and their workers at app shutdown.
 
-        ThreadPoolExecutor.shutdown(wait=True) blocks, so it's run on a
-        throwaway thread and awaited from here rather than blocking the
-        event loop (other shutdown tasks run concurrently with this one).
-        In-flight requests are bounded by NETWORK_REQUEST_TIMEOUT, so this
-        settles quickly.
+        Requests in flight are made to fail at once and queued ones are
+        cancelled, then the workers are joined. ThreadPoolExecutor's
+        shutdown(wait=True) blocks, so it's run on a throwaway thread and
+        awaited from here rather than blocking the event loop (other
+        shutdown tasks run concurrently with this one).
+
+        The wait is capped: a worker can still be stuck where nothing can
+        interrupt it, such as a DNS lookup, and the engine treats a
+        shutdown task that runs past its own limit as a fatal error. The
+        workers are daemon threads, so one left running doesn't keep the
+        game from exiting.
         """
+        _abort_network_requests()
         done = asyncio.Event()
 
         def _join() -> None:
@@ -4011,7 +4214,10 @@ class EntryPoint(babase.Plugin):
             loop.call_soon_threadsafe(done.set)
 
         threading.Thread(target=_join, daemon=True).start()
-        await done.wait()
+        try:
+            await asyncio.wait_for(done.wait(), NETWORK_SHUTDOWN_GRACE)
+        except asyncio.TimeoutError:
+            logger.warning("Network requests were still running at shutdown.")
 
     @staticmethod
     def _install_settings_patches():
