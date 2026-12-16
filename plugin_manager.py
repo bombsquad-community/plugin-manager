@@ -3589,29 +3589,47 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         # draw_ui() lays the rest out from these.
         self._layout = (s, text_scale, settings_row, extra_rows, width, height, title_band)
 
+        content_size = (width, height + title_band)
+        small = _uiscale() is bui.UIScale.SMALL
+        # At small scale, like the game's own windows, the backing is made
+        # bigger than the screen so its edges never show, and the layout
+        # sits in the middle of it. Otherwise the window is the layout.
+        window_size = (1400, 1200) if small else content_size
+
         if origin_widget:
             transition = "in_scale"
         super().__init__(
             root_widget=bui.containerwidget(
-                size=(width, height + title_band),
+                size=window_size,
                 toolbar_visibility="menu_minimal",
-                # 1.7 rather than the popup's 2.1 at small scale, where the
-                # window has to fit the screen with all of it showing.
                 scale=_by_scale(1.7, 1.5, 1.0),
             ),
             transition=transition,
             origin_widget=origin_widget,
+            # The backing only covers the screen it was sized for.
+            refresh_on_screen_size_changes=small,
         )
+        # What draw_ui() and the back button draw into.
+        if small:
+            self._content = bui.containerwidget(
+                parent=self._root_widget,
+                size=content_size,
+                position=((window_size[0] - content_size[0]) / 2,
+                          (window_size[1] - content_size[1]) / 2),
+                background=False,
+            )
+        else:
+            self._content = self._root_widget
 
         # As in PluginManagerWindow: at small scale the toolbar has the back
         # button.
-        if _uiscale() is bui.UIScale.SMALL:
+        if small:
             self._back_button = None
             bui.containerwidget(edit=self._root_widget, on_cancel_call=self.main_window_back)
         else:
             title_y = (height - extra_rows) * 0.9 + extra_rows + title_band
             self._back_button = bui.buttonwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 # Level with the title, clear of the window's rounded
                 # corner and of the ChangeLog button below.
                 position=(25, title_y - 26),
@@ -3651,7 +3669,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         pos = (height - extra_rows) * 0.9 + extra_rows
         setting_title = "Settings"
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(width * 0.49, pos + title_band),
             size=(0, 0),
             h_align='center',
@@ -3664,7 +3682,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
 
         pos -= 20
         self._changelog_button = b = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.2) - button_size[0] / 2 - 5, pos),
             size=(80, 30),
             textcolor=b_text_color,
@@ -3673,7 +3691,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         )
         bui.buttonwidget(b, on_activate_call=lambda: ChangelogWindow(b))
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.2) - button_size[0] / 2, pos),
             size=(70, 30),
             scale=0.6,
@@ -3689,7 +3707,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         # it's wrapped onto two lines at 0.5 (~45 x 32). The button is 6
         # taller than ChangeLog to fit them and stays centred on the same row.
         self._sources_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.5) - 45, pos - 3),
             size=(90, 36),
             textcolor=b_text_color,
@@ -3698,7 +3716,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             on_activate_call=lambda: PluginCustomSourcesWindow(self._sources_button)
         )
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.5) - 40, pos - 3),
             size=(80, 36),
             scale=0.5,
@@ -3710,7 +3728,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             draw_controller=self._sources_button,
         )
         self._save_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.82) - button_size[0] / 2, pos),
             size=(73, 35),
             on_activate_call=self.save_settings_button,
@@ -3726,7 +3744,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         self.checkboxes = []
         for setting, value in self.settings.items():
             chk = bui.checkboxwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(width * 0.1, pos),
                 size=(170, 30),
                 text=setting,
@@ -3754,7 +3772,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
 
         pos = height - extra_rows - 200
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(width * 0.49, pos-5),
             size=(0, 0),
             h_align='center',
@@ -3775,7 +3793,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             return
         discord_width = (width * 0.20) if plugin_manager_update_available else (width * 0.31)
         self.discord_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(discord_width - button_size[0] / 2, pos),
             size=button_size,
             on_activate_call=lambda: bui.open_url(DISCORD_URL),
@@ -3792,7 +3810,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         )
 
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(discord_width+0.5 - button_size[0] / 2, pos),
             size=button_size,
             texture=bui.gettexture("discordLogo"),
@@ -3802,7 +3820,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
 
         github_width = (width * 0.49) if plugin_manager_update_available else (width * 0.65)
         self.github_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(github_width - button_size[0] / 2, pos),
             size=button_size,
             on_activate_call=lambda: bui.open_url(REPOSITORY_URL),
@@ -3816,7 +3834,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         )
 
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(github_width + 0.5 - button_size[0] / 2, pos),
             size=button_size,
             texture=bui.gettexture("githubLogo"),
@@ -3836,7 +3854,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             button_size = (95 * s, 32 * s)
             update_button_label = f'Update to v{plugin_manager_update_available[0]}'
             self._update_button = bui.buttonwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=((width * 0.77) - button_size[0] / 2, pos),
                 size=button_size,
                 on_activate_call=lambda: loop.create_task(
@@ -3855,7 +3873,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
                 left_widget=self._update_button
             )
             self._restart_to_reload_changes_text = bui.textwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(width * 0.79, pos + 20),
                 size=(0, 0),
                 h_align='center',
@@ -3869,7 +3887,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
             text_color = (0, 0.8, 0)
         pos -= 25
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(width * 0.49, pos),
             size=(0, 0),
             h_align='center',
@@ -3881,7 +3899,7 @@ class PluginManagerSettingsWindow(bui.MainWindow):
         )
         pos -= 25
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(width * 0.49, pos),
             size=(0, 0),
             h_align='center',
