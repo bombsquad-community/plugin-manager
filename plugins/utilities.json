@@ -224,17 +224,24 @@
       }
     },
     "fileman": {
-      "description": "Advanced file manager. Adds a button to settings menu. Experimental. Read code to know more.",
-      "external_url": "https://brobordd.github.io/byBordd",
+      "description": "Advanced in-game file manager. Copy, move, delete, rename, download, edit, preview. Adds a button to the settings menu.",
+      "external_url": "https://BroBordd.github.io/byBordd",
       "authors": [
         {
           "name": "BrotherBoard",
           "email": "brobordd@gmail.com",
           "discord": "BrotherBoard",
-          "github": ""
+          "github": "BroBordd"
         }
       ],
       "versions": {
+        "1.0.1": {
+          "api_version": 9,
+          "min_engine_build": 23058,
+          "commit_sha": "797d89a8",
+          "released_on": "17-12-2026",
+          "md5sum": "9ca8bdd53d4afea886c50335e1260056"
+        },
         "1.0": {
           "api_version": 9,
           "commit_sha": "99611b9",

@@ -3,14 +3,23 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-FileMan v1.0 - Advanced file manager
+FileMan v1.0.1 - Advanced File Manager Plugin
 
-Adds a button to settings menu.
-Experimental. Read code to know more.
+A comprehensive suite for in-game file management, including:
+- Core Operations: Copy, Move, Delete (with confirmation), Rename.
+- File Creation: Create New Files and Folders.
+- Download: Fetch files from HTTP(S) URLs, plain domains (auto-adds https://), data URIs (with base64 support for images/files), handles redirects, empty responses, and auto-generates filenames from MIME types or domains.
+- Navigation & Utilities: Editable Path Bar, Go Up, Refresh, Sort, Filter, and Bookmark (Star) favorite directories.
+- Text & Code Handling: View, Paginate, and Edit text/code files, featuring basic Python syntax highlighting.
+- Media Previews: Display/Preview built-in Textures (by asset name), Preview Replays, and Play/Pause Audio (.ogg) files.
+- 3D Mesh Visualization: Render Basic 3D Mesh Illustrations (.bob) with rotation and zoom controls.
+- Customization: Full UI Color Editor with RGB control and Reset to Default options.
+- Accessibility: Adds an access button to the main Settings Menu.
 """
 
 from babase import (
     PluginSubsystem as SUB,
+    pushcall,
     Plugin,
     env
 )
@@ -29,55 +38,50 @@ from bauiv1 import (
     SpecialChar as sc,
     imagewidget as iw,
     textwidget as tw,
-    gettexture as gt,
     apptimer as teck,
     AppTimer as tuck,
-    getsound as gs,
-    charstr as cs,
     MainWindow,
     open_url,
-    Call,
+    CallPartial,
     app
-)
-from os.path import (
-    basename,
-    getmtime,
-    splitext,
-    dirname,
-    getsize,
-    exists,
-    isfile,
-    isdir,
-    join,
-    sep
-)
-from os import (
-    listdir as ls,
-    getcwd,
-    rename,
-    remove,
-    access,
-    mkdir,
-    X_OK,
-    R_OK
-)
-from shutil import (
-    copytree,
-    rmtree,
-    copy,
-    move
 )
 from bascenev1 import new_replay_session as REP
 from http.client import HTTPSConnection as GO
 from datetime import datetime as DT
+from math import radians, cos, sin
 from mimetypes import guess_type
 from random import uniform as UF
 from threading import Thread
 from pathlib import Path
+import os
+import re
+import shutil
+from bauiv1 import _commonassets as _CMA, _uiv1assets as _UIA, _classicassets as _CLA
+def cs(c): return c.value
+
+
+__version__ = '1.0.1'
+
+plugman = dict(
+    plugin_name="fileman",
+    description="Advanced in-game file manager. Copy, move, delete, rename, download, edit, preview. Adds a button to the settings menu.",
+    external_url="https://BroBordd.github.io/byBordd",
+    authors=[
+        {
+            "name": "BrotherBoard",
+            "email": "brobordd@gmail.com",
+            "discord": "BrotherBoard",
+            "github": "BroBordd"
+        },
+    ],
+    version=__version__,
+    min_engine_build=23058,
+)
 
 
 class FileMan(MainWindow):
-    VER = '1.0'
+    def main_window_should_preserve_selection(s): return False
+    VER = __version__
     INS = []
 
     @classmethod
@@ -97,33 +101,35 @@ class FileMan(MainWindow):
         s.__class__.clean()
 
     def on_resize(s):
+        s.sweep()
+        s.fresh()
+
+    def sweep(s):
         [_.delete() for _ in s.killme]
         s.killme.clear()
-        c = s.uploadc
-        s.spyt = s.sharel = s.buf = s.uploadc = None
-        if c:
-            c.close()
-        s.fresh()
+        s.spyt = s.buf = None
 
     def __init__(s, src):
         s.__class__.clean()
         s.__class__.INS.append(s)
         s.wop()
         s.url = s.urlo = var('cwd')
-        s.urlbln = s.dro = s.gn = s.rlyd = s.flon = False
+        s.urlbln = s.dro = s.gn = s.rlyd = s.flon = s.msh = False
         s.amoled = sum(s.COL5) == 0
-        s.pusho = s.sorti = 0
+        s.pusho = s.sorti = s.rnd_x = s.rnd_y = s.covero = 0
         s.pushi = -0.1
+        s.coveri = -0.1
+        s.rnd_r = 64
         s.sl = (None, None)
-        [setattr(s, _, None) for _ in ['pushe', 'eno', 'leno', 'clp', 'gab',
-                                       'clpm', 'rlydt', 'buf', 'uploadc', 'cursnd', 'rfl', 'rflo']]
+        [setattr(s, _, None) for _ in ['pushe', 'eno', 'leno', 'clp',
+                                       'gab', 'clpm', 'rlydt', 'buf', 'cursnd', 'rfl', 'rflo']]
         [setattr(s, _, []) for _ in ['trash', 'btns', 'secs', 'docs', 'drkids', 'drol',
                                      'okes', 'fkids', 'ftrash', 'statkids', 'fcons', 'flkids', 'killme']]
         s.pushq = ''
         # root
         s.p = cw(
             background=False,
-            toolbar_visibility='menu_minimal'
+            toolbar_visibility='no_menu_minimal'
         )
         s.rect = iw(
             texture=gt('softRect'),
@@ -171,11 +177,11 @@ class FileMan(MainWindow):
         )
         r = []
         for _ in range(6):
-            l = ['Copy', 'Move', 'Delete', 'Share', 'Rename', 'Open'][_]
+            l = ['Copy', 'Move', 'Delete', 'Download', 'Rename', 'Open'][_]
             r.append(bw(
                 parent=s.p,
                 label=l,
-                oac=Call(s.act, 0, _)
+                oac=CallPartial(s.act, 0, _)
             ))
         s.btns.append(r)
         # extra
@@ -185,7 +191,7 @@ class FileMan(MainWindow):
             r.append(bw(
                 parent=s.p,
                 label=l,
-                oac=Call(s.act, 1, _)
+                oac=CallPartial(s.act, 1, _)
             ))
         s.btns.append(r)
         s.fltxt = tw(
@@ -213,14 +219,15 @@ class FileMan(MainWindow):
             r.append(bw(
                 parent=s.p,
                 label=l,
-                oac=Call(s.act, 2, _)
+                oac=CallPartial(s.act, 2, _)
             ))
         s.btns.append(r)
         # back
         s.bb = bw(
             parent=s.p,
-            label=' '+cs(sc.BACK),
-            oac=s.bye
+            label=cs(sc.BACK),
+            oac=s.bye,
+            text_scale=0.8
         )
         cw(s.p, cancel_button=s.bb)
         # up
@@ -266,7 +273,7 @@ class FileMan(MainWindow):
             texture=gt('white'),
             color=s.COL1,
             opacity=0.5,
-            position=(20, 20)
+            position=(18, 20)
         )
         s.yesbg2 = iw(
             parent=s.p,
@@ -277,7 +284,8 @@ class FileMan(MainWindow):
         s.yesp1 = sw(
             parent=s.p,
             border_opacity=0,
-            position=(17, 20)
+            position=(17, 20),
+            color=tuple([_*10 for _ in s.COL2])
         )
         s.yesp2 = cw(
             parent=s.yesp1,
@@ -293,7 +301,8 @@ class FileMan(MainWindow):
             text=_,
             h_align='left',
             color=s.COL4,
-            scale=0.7
+            scale=0.7,
+            position=(18, 20)
         ) for _ in SRT()]
         # drop
         s.drbg = iw(
@@ -304,7 +313,8 @@ class FileMan(MainWindow):
         )
         s.drp1 = sw(
             border_opacity=0,
-            parent=s.p
+            parent=s.p,
+            color=s.COL5
         )
         s.drp2 = cw(
             background=False,
@@ -330,15 +340,34 @@ class FileMan(MainWindow):
             v_align='center'
         )
         s.trash.append(tuck(0.01, s.fpush, repeat=True))
+        #  cover
+        s.coverbg = iw(
+            texture=gt('black'),
+            opacity=0.6,
+            parent=s.p,
+            position=(18, 20)
+        )
+        s.trash.append(tuck(0.01, s.fcover, repeat=True))
         # finally
         s.fresh()
-        teck(0.5, lambda: s.push(f'FileMan v{s.VER} Ready!', du=1.5) if s.eno is None else 0)
 
-    def meh(s):
+    def fcover(s):
+        if s.gn:
+            return
+        n = s.covero + s.coveri
+        if not (1 >= n >= 0):
+            return
+        s.covero = n
+        iw(s.coverbg, opacity=n)
+
+    def ready(s):
+        s.push(f'FileMan v{s.VER} Ready!', du=1.5) if s.eno is None else 0
+
+    def meh(s, blud=True):
         if s.sl[0] is None:
             s.btw('Select something!')
             return 1
-        if s.sl[1] == '..':
+        if s.sl[1] == '..' and blud:
             s.btw('What are you doing blud')
             return 1
 
@@ -346,9 +375,10 @@ class FileMan(MainWindow):
         s.snd('block')
         s.push(t, color=s.COL3, du=du)
 
-    def act(s, i, j, gay=False):
+    def act(s, i, j, gay=False, zap=False):
         if s.gn:
             return
+        s.last_gay = gay
         w = s.btns[i][j]
         match i:
             case 0:
@@ -359,15 +389,15 @@ class FileMan(MainWindow):
                                 s.btw("You're already doing something else!")
                                 return
                             c = var('cwd')
-                            chk = join(c, basename(s.clp))
-                            st1, st2 = splitext(chk)
-                            nn = st1+'_copy'+st2 if exists(chk) else chk
-                            if exists(nn):
+                            chk = os.path.join(c, os.path.basename(s.clp))
+                            st1, st2 = os.path.splitext(chk)
+                            nn = st1+'_copy'+st2 if os.path.exists(chk) else chk
+                            if os.path.exists(nn):
                                 s.btw('A copy of this '+['file', 'folder']
-                                      [isdir(chk)]+' already exists!')
+                                      [os.path.isdir(chk)]+' already exists!')
                                 return
                             try:
-                                [copy, copytree][isdir(s.clp)](s.clp, nn)
+                                [shutil.copy, shutil.copytree][os.path.isdir(s.clp)](s.clp, nn)
                             except Exception as e:
                                 s.btw(str(e))
                                 return
@@ -377,6 +407,7 @@ class FileMan(MainWindow):
                                 s.clp = None
                                 s.fresh()
                         else:
+                            # copy
                             if s.meh():
                                 return
                             s.clp = s.sl[1]
@@ -390,13 +421,13 @@ class FileMan(MainWindow):
                                 s.btw("You are already doing something else!")
                                 return
                             c = var('cwd')
-                            chk = join(c, basename(s.clp))
-                            if exists(chk):
+                            chk = os.path.join(c, os.path.basename(s.clp))
+                            if os.path.exists(chk):
                                 s.btw('There is a '+['file', 'folder']
-                                      [isdir(chk)]+' with the same name here.')
+                                      [os.path.isdir(chk)]+' with the same name here.')
                                 return
                             try:
-                                move(s.clp, c)
+                                shutil.move(s.clp, c)
                             except Exception as e:
                                 s.btw(str(e))
                                 return
@@ -406,6 +437,7 @@ class FileMan(MainWindow):
                                 s.clp = None
                                 s.fresh()
                         else:
+                            # move
                             if s.meh():
                                 return
                             s.clp = s.sl[1]
@@ -414,23 +446,24 @@ class FileMan(MainWindow):
                             GUN()
                             s.fresh(skip=True)
                     case 2:
-                        if s.clpm:
+                        # delete
+                        if s.clpm is not None:
                             s.btw("Finish what you're doing first!")
                             return
                         if s.meh():
                             return
                         h = s.sl[1]
-                        bn = basename(h)
+                        bn = os.path.basename(h)
                         if not s.rlyd:
                             s.beep(1, 0)
                             s.push(f"Really delete "+["the file '"+bn+"'", "the whole '"+bn+"' folder"]
-                                   [isdir(h)]+" forever? Press again to confirm.", du=3, color=s.COL3)
-                            s.rlydt = tuck(2.9, Call(setattr, s, 'rlyd', False))
+                                   [os.path.isdir(h)]+" forever? Press again to confirm.", du=3, color=s.COL3)
+                            s.rlydt = tuck(2.9, CallPartial(setattr, s, 'rlyd', False))
                             s.rlyd = True
                             return
                         s.rlyd = False
                         s.rlydt = None
-                        f = [remove, rmtree][isdir(h)]
+                        f = [os.remove, shutil.rmtree][os.path.isdir(h)]
                         try:
                             f(h)
                         except Exception as e:
@@ -442,68 +475,270 @@ class FileMan(MainWindow):
                             s.sl = (None, None)
                             s.fresh()
                     case 3:
-                        if s.meh():
-                            return
-                        f = s.sl[1]
-                        if isdir(f):
-                            s.btw("You can't share a folder!")
-                            return
+                        # download
+                        xs, ys = 450, 300
                         s.wop()
-                        o = w.get_screen_space_center()
-                        xs, ys = 400, 170
-                        p = s.uploadp = cw(
+
+                        def gcen(): return ((o := w.get_screen_space_center()),
+                                            (o[0]-s.size[0]/5, o[1]) if gay else o)[1]
+                        o = gcen()
+                        p = cw(
                             parent=zw('overlay_stack'),
                             scale_origin_stack_offset=o,
-                            stack_offset=o,
                             size=(xs, ys),
                             background=False,
-                            transition='in_scale'
+                            transition='in_scale',
+                            on_outside_click_call=lambda: (cw(p, transition='out_scale'), s.laz())
                         )
                         s.killme.append(p)
                         iw(
                             parent=p,
                             size=(xs*1.2, ys*1.2),
                             texture=gt('softRect'),
-                            opacity=[0.2, 0.55][s.amoled],
+                            opacity=[0.3, 0.7][s.amoled],
                             position=(-xs*0.1, -ys*0.1),
                             color=s.COL5
                         )
                         iw(
                             parent=p,
                             texture=gt('white'),
-                            color=s.COL1,
+                            color=s.COL5,
                             opacity=0.7,
-                            size=(xs, ys)
+                            size=(xs, ys),
+                            position=(-2, 0)
                         )
+                        b = bw(
+                            parent=p,
+                            position=(20, ys-70),
+                            label=cs(sc.BACK),
+                            size=(50, 50),
+                            text_scale=0.8,
+                            oac=lambda: (cw(p, transition='out_scale'), s.laz())
+                        )
+                        cw(p, cancel_button=b)
+                        ix = xs-110
+                        iw(
+                            parent=p,
+                            texture=gt('white'),
+                            color=s.COL1,
+                            position=(88, ys-72),
+                            size=(ix, 54),
+                            opacity=0.5
+                        )
+                        tw(
+                            parent=p,
+                            h_align='center',
+                            v_align='center',
+                            position=(xs/2, ys-60),
+                            text='Download from URL',
+                            maxwidth=ix-40
+                        )
+                        iw(
+                            parent=p,
+                            texture=gt('white'),
+                            color=s.COL1,
+                            opacity=0.5,
+                            position=(18, 20),
+                            size=(xs-40, ys-110)
+                        )
+                        # instructions
+                        tw(
+                            parent=p,
+                            text='Enter URL/Link/Data URI to download:',
+                            position=(xs/2-30, ys-130),
+                            h_align='center',
+                            v_align='center',
+                            color=s.COL4,
+                            scale=0.75,
+                            maxwidth=xs-60
+                        )
+                        url_input = tw(
+                            editable=True,
+                            parent=p,
+                            size=(xs-80, 40),
+                            position=(40, ys-180),
+                            text='',
+                            v_align='center',
+                            glow_type='uniform',
+                            allow_clear_button=True,
+                            description='Any URL, domain, or data URI'
+                        )
+
+                        def do_download():
+                            url = tw(query=url_input).strip()
+                            if not url:
+                                s.btw('Enter a URL first!')
+                                return
+                            s.push('Starting download...', du=2)
+
+                            def download_thread():
+                                try:
+                                    import base64
+                                    import re
+                                    from urllib.parse import urlparse, unquote
+
+                                    if url.startswith('data:'):
+                                        match = re.match(r'data:([^;,]+)?(;base64)?,(.+)', url)
+                                        if not match:
+                                            pushcall(CallPartial(
+                                                s.btw, 'Invalid data URI format'), from_other_thread=True)
+                                            return
+
+                                        mime_type = match.group(1) or 'text/plain'
+                                        is_base64 = match.group(2) is not None
+                                        data_part = match.group(3)
+
+                                        if is_base64:
+                                            try:
+                                                file_data = base64.b64decode(data_part)
+                                            except Exception as e:
+                                                pushcall(CallPartial(
+                                                    s.btw, f'Base64 decode error: {str(e)}'), from_other_thread=True)
+                                                return
+                                        else:
+                                            file_data = unquote(data_part).encode('utf-8')
+
+                                        ext_map = {
+                                            'image/png': '.png',
+                                            'image/jpeg': '.jpg',
+                                            'image/gif': '.gif',
+                                            'image/webp': '.webp',
+                                            'image/svg+xml': '.svg',
+                                            'text/html': '.html',
+                                            'text/plain': '.txt',
+                                            'application/json': '.json',
+                                            'application/xml': '.xml',
+                                            'application/pdf': '.pdf',
+                                        }
+                                        ext = ext_map.get(mime_type, '.bin')
+                                        filename = f'data_download{ext}'
+
+                                        dest_path = os.path.join(var('cwd'), filename)
+                                        if os.path.exists(dest_path):
+                                            base, extension = os.path.splitext(filename)
+                                            counter = 1
+                                            while os.path.exists(dest_path):
+                                                dest_path = os.path.join(
+                                                    var('cwd'), f"{base}_{counter}{extension}")
+                                                counter += 1
+
+                                        with open(dest_path, 'wb') as f:
+                                            f.write(file_data)
+
+                                        saved_name = os.path.basename(dest_path)
+                                        pushcall(CallPartial(
+                                            s.push, f'Downloaded: {saved_name}'), from_other_thread=True)
+                                        pushcall(lambda: (cw(p, transition='out_scale'),
+                                                 s.fresh()), from_other_thread=True)
+                                        pushcall(GUN, from_other_thread=True)
+                                        return
+
+                                    if not url.startswith(('http://', 'https://', 'ftp://')):
+                                        url_normalized = 'https://' + url
+                                    else:
+                                        url_normalized = url
+
+                                    parsed = urlparse(url_normalized)
+
+                                    filename = os.path.basename(unquote(parsed.path.rstrip('/')))
+                                    if filename in ('', '.', '..') or '.' not in filename:
+                                        domain = parsed.netloc.replace('www.', '')
+                                        filename = f"{domain.replace('.', '_')}.html"
+
+                                    dest_path = os.path.join(var('cwd'), filename)
+                                    if os.path.exists(dest_path):
+                                        base, ext = os.path.splitext(filename)
+                                        counter = 1
+                                        while os.path.exists(dest_path):
+                                            dest_path = os.path.join(
+                                                var('cwd'), f"{base}_{counter}{ext}")
+                                            counter += 1
+
+                                    if url_normalized.startswith('https://'):
+                                        from http.client import HTTPSConnection as Connection
+                                        default_port = 443
+                                    else:
+                                        from http.client import HTTPConnection as Connection
+                                        default_port = 80
+
+                                    host = parsed.netloc
+                                    port = default_port
+                                    if ':' in host:
+                                        host, port_str = host.rsplit(':', 1)
+                                        try:
+                                            port = int(port_str)
+                                        except ValueError:
+                                            pass
+
+                                    path = parsed.path or '/'
+                                    if parsed.query:
+                                        path += '?' + parsed.query
+
+                                    conn = Connection(host, port)
+                                    headers = {
+                                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                                    }
+                                    conn.request('GET', path, headers=headers)
+                                    response = conn.getresponse()
+
+                                    if response.status in (301, 302, 303, 307, 308):
+                                        redirect_url = response.getheader('Location')
+                                        conn.close()
+                                        if redirect_url:
+                                            msg = f'Redirected, follow manually: {redirect_url[:50]}...'
+                                            pushcall(CallPartial(s.btw, msg),
+                                                     from_other_thread=True)
+                                        else:
+                                            pushcall(CallPartial(
+                                                s.btw, 'Redirect without location header'), from_other_thread=True)
+                                        return
+
+                                    if response.status == 200:
+                                        data = response.read()
+                                        conn.close()
+
+                                        if not data:
+                                            data = f'<!-- Downloaded from {url} -->\n<html><body>Empty response</body></html>'.encode(
+                                                'utf-8')
+
+                                        with open(dest_path, 'wb') as f:
+                                            f.write(data)
+
+                                        saved_name = os.path.basename(dest_path)
+                                        pushcall(CallPartial(
+                                            s.push, f'Downloaded: {saved_name}'), from_other_thread=True)
+                                        pushcall(lambda: (cw(p, transition='out_scale'),
+                                                 s.fresh()), from_other_thread=True)
+                                        pushcall(GUN, from_other_thread=True)
+                                    else:
+                                        msg = f'Error {response.status}: {response.reason}'
+                                        pushcall(CallPartial(s.btw, msg), from_other_thread=True)
+                                        conn.close()
+                                except Exception as e:
+                                    error_msg = f'Download failed: {str(e)}'
+                                    pushcall(CallPartial(s.btw, error_msg), from_other_thread=True)
+
+                            Thread(target=download_thread, daemon=True).start()
+
                         bw(
                             parent=p,
-                            label='Back',
-                            oac=s.cupload,
-                            position=(30, 15),
-                            size=(xs-60, 30)
+                            label='Download',
+                            position=(xs/2-50, 80),
+                            size=(100, 30),
+                            oac=do_download
                         )
-                        s.cpsharelb = bw(
+                        tw(
                             parent=p,
-                            label='...',
-                            oac=s.cpsharel,
-                            position=(30, 50),
-                            size=(xs-60, 30)
-                        )
-                        s.opsharelb = bw(
-                            parent=p,
-                            label='...',
-                            oac=s.opsharel,
-                            position=(30, 85),
-                            size=(xs-60, 30)
-                        )
-                        bw(
-                            parent=p,
-                            label='Upload to bashupload.com',
-                            oac=s.upload,
-                            position=(30, 120),
-                            size=(xs-60, 30)
+                            text='Supports http(s), data URIs, base64, any domain.\nDownloads entire html if no file found. Beta.',
+                            position=(xs/2-30, 35),
+                            h_align='center',
+                            v_align='center',
+                            color=s.COL4,
+                            scale=0.65,
+                            maxwidth=xs-60
                         )
                     case 4:
+                        # rename
                         if s.meh():
                             return
                         t = s.fkids[s.sl[0]]
@@ -511,7 +746,7 @@ class FileMan(MainWindow):
                         if s.clp == j:
                             q = tw(query=t)
                             try:
-                                if sep in q:
+                                if os.path.sep in q:
                                     raise ValueError(
                                         "You can't use directory separator in filename!")
                                 Path(q)
@@ -519,20 +754,20 @@ class FileMan(MainWindow):
                                 s.btw(str(e) or 'Invalid filename!')
                                 return
                             else:
-                                if (basename(fp) == q) and not gay:
+                                if (os.path.basename(fp) == q) and not gay:
                                     s.btw("Write a new name blud")
                                     return
-                                chk = join(var('cwd'), q)
-                                if exists(chk):
+                                chk = os.path.join(var('cwd'), q)
+                                if os.path.exists(chk):
                                     s.btw(
-                                        f"There is a {['file', 'folder'][isdir(chk)]} with this name already!")
+                                        f"There is a {['file', 'folder'][os.path.isdir(chk)]} with this name already!")
                                     return
                                 else:
-                                    nfp = join(dirname(fp), q)
+                                    nfp = os.path.join(os.path.dirname(fp), q)
                                     try:
-                                        rename(fp, nfp)
+                                        os.rename(fp, nfp)
                                     except PermissionError:
-                                        if exists(nfp):
+                                        if os.path.exists(nfp):
                                             pass
                                         else:
                                             s.push('Permission denied!')
@@ -546,7 +781,7 @@ class FileMan(MainWindow):
                                         GUN()
                                         s.fresh(sl=nfp)
                         else:
-                            if s.clpm:
+                            if s.clpm is not None:
                                 s.btw("You didn't paste yet blud")
                                 return
                             tw(t, editable=True, color=s.COL7)
@@ -558,31 +793,33 @@ class FileMan(MainWindow):
                             GUN()
                             s.fresh(skip=True)
                     case 5:
-                        if s.meh():
+                        # open
+                        if s.meh(blud=False):
                             return
-                        if s.clpm:
+                        if s.clpm is not None:
                             s.btw("Press again when you're free!")
                             return
                         h = s.sl[1]
-                        bn = basename(h)
-                        if isdir(h):
+                        bn = os.path.basename(h)
+                        if os.path.isdir(h):
                             s.cd(h)
                             s.snd('deek')
                             return
                         s.stat = 1000
-                        s.wop()
+                        s.msh = False
+                        s.wop() if zap < 1 else 0
                         k = s.fkids[s.sl[0]] if gay else w
 
                         def gcen(): return ((o := k.get_screen_space_center()),
                                             (o[0]-s.size[0]/5, o[1]) if gay else o)[1]
                         o = gcen()
                         xs, ys = [_*0.6 for _ in s.size]
-                        p = cw(
+                        p = s.kmep = cw(
                             parent=zw('overlay_stack'),
                             scale_origin_stack_offset=o,
                             size=(xs, ys),
                             background=False,
-                            transition='in_scale'
+                            transition=['in_scale', None, 'in_right'][zap]
                         )
                         s.killme.append(p)
                         iw(
@@ -603,12 +840,13 @@ class FileMan(MainWindow):
                         b = bw(
                             parent=p,
                             position=(20, ys-70),
-                            label=' '+cs(sc.BACK),
+                            label=cs(sc.BACK),
                             size=(50, 50),
-                            oac=Call(s.statbye, p, gcen)
+                            text_scale=0.8,
+                            oac=CallPartial(s.statbye, p, gcen)
                         )
                         cw(p, cancel_button=b)
-                        ix = xs-250
+                        ix = xs-320
                         iw(
                             parent=p,
                             texture=gt('white'),
@@ -621,9 +859,9 @@ class FileMan(MainWindow):
                             parent=p,
                             h_align='center',
                             v_align='center',
-                            position=(xs/2-60, ys-60),
-                            text=basename(h),
-                            maxwidth=ix-100
+                            position=(xs/2-95, ys-60),
+                            text=os.path.basename(h),
+                            maxwidth=ix-60
                         )
                         iw(
                             parent=p,
@@ -638,7 +876,7 @@ class FileMan(MainWindow):
                             label=cs(sc.REWIND_BUTTON),
                             position=(xs-141, ys-70),
                             size=(50, 50),
-                            oac=Call(s.stata, -1),
+                            oac=CallPartial(s.stata, -1),
                             repeat=True
                         )
                         bw(
@@ -646,10 +884,19 @@ class FileMan(MainWindow):
                             label=cs(sc.FAST_FORWARD_BUTTON),
                             position=(xs-71, ys-70),
                             size=(50, 50),
-                            oac=Call(s.stata, 1),
+                            oac=CallPartial(s.stata, 1),
+                            repeat=True
+                        )
+                        bw(
+                            parent=p,
+                            label=cs(sc.PLAY_STATION_CIRCLE_BUTTON),
+                            position=(xs-211, ys-70),
+                            size=(50, 50),
+                            oac=s.edfile,
                             repeat=True
                         )
                         s.oops = 0
+                        msh = bn.lower().endswith('.bob')
                         try:
                             with open(h, 'r') as f:
                                 da = f.read()
@@ -675,7 +922,8 @@ class FileMan(MainWindow):
                                 position=(20, 20),
                                 size=(fxs, fys),
                                 border_opacity=0,
-                                capture_arrows=True
+                                capture_arrows=True,
+                                color=s.COL5
                             )
                             s.statda = da
                             s.statp = 0
@@ -696,55 +944,134 @@ class FileMan(MainWindow):
                                     parent=p,
                                     label='Start',
                                     oac=lambda: (b.activate(), teck(0.1, s.bye),
-                                                 teck(0.3, Call(REP, h))),
+                                                 teck(0.3, CallPartial(REP, h))),
                                     position=(xs/2-75, ys/2-135),
                                     size=(150, 40)
                                 )
-                            elif ty == 'Texture' and bn in TEX():
-                                wd = min(xs-80, ys-150)
-                                tex = gt(splitext(bn)[0])
-                                iw(
-                                    parent=p,
-                                    texture=tex,
-                                    size=(wd, wd),
-                                    position=(xs/2-wd/2, 40)
-                                )
-                            elif ty == 'Audio' and bn in AUDIO():
-                                tw(
-                                    parent=p,
-                                    position=(xs/2-20, ys-150),
-                                    text=f'Sound is recognized by filename, not data.\nPress the buttons below to play/pause',
-                                    h_align='center',
-                                    color=s.COL4,
-                                    maxwidth=xs-60
-                                )
-                                bw(
-                                    parent=p,
-                                    label=cs(sc.PLAY_BUTTON),
-                                    oac=lambda: (getattr(s.cursnd, 'stop', lambda: 0)(), setattr(
-                                        s, 'cursnd', gs(splitext(bn)[0])), s.cursnd.play()),
-                                    position=(xs/2-30, ys/2-135),
-                                    size=(40, 40)
-                                )
-                                bw(
-                                    parent=p,
-                                    label=cs(sc.PAUSE_BUTTON),
-                                    oac=lambda: getattr(s.cursnd, 'stop', lambda: 0)(),
-                                    position=(xs/2+30, ys/2-135),
-                                    size=(40, 40)
-                                )
+                            elif ty == 'Texture':
+                                if HAST(bn):
+                                    wd = min(xs-80, ys-150)
+                                    tex = gt(os.path.splitext(bn)[0])
+                                    iw(
+                                        parent=p,
+                                        texture=tex,
+                                        size=(wd, wd),
+                                        position=(xs/2-wd/2, 40)
+                                    )
+                                else:
+                                    tw(
+                                        parent=p,
+                                        position=(xs/2-20, ys-150),
+                                        text='KTX Texture\nNot a built-in asset.\nLoose files cannot be loaded in 1.8;\nassets now come from asset packages.',
+                                        h_align='center'
+                                    )
+                            elif ty == 'Audio':
+                                if HASA(bn):
+                                    tw(
+                                        parent=p,
+                                        position=(xs/2-20, ys-150),
+                                        text=f'Sound is recognized by filename, not data.\nPress the buttons below to play/pause',
+                                        h_align='center',
+                                        maxwidth=xs-60
+                                    )
+                                    bw(
+                                        parent=p,
+                                        label=cs(sc.PLAY_BUTTON),
+                                        oac=lambda: (getattr(s.cursnd, 'stop', lambda: 0)(), setattr(
+                                            s, 'cursnd', gs(os.path.splitext(bn)[0])), s.cursnd.play()),
+                                        position=(xs/2-60, ys/2-135),
+                                        size=(40, 40)
+                                    )
+                                    bw(
+                                        parent=p,
+                                        label=cs(sc.PAUSE_BUTTON),
+                                        oac=lambda: getattr(s.cursnd, 'stop', lambda: 0)(),
+                                        position=(xs/2, ys/2-135),
+                                        size=(40, 40)
+                                    )
+                                else:
+                                    tw(
+                                        parent=p,
+                                        position=(xs/2-20, ys-150),
+                                        h_align='center',
+                                        text='OGG Audio\nNot a built-in asset.\nLoose files cannot be loaded in 1.8;\nassets now come from asset packages.',
+                                        maxwidth=xs-60
+                                    )
                             else:
-                                tw(
-                                    parent=p,
-                                    text=kek,
-                                    position=(xs/2-25, ys/2-35),
-                                    h_align='center',
-                                    v_align='center',
-                                    maxwidth=xs-100
-                                )
+                                if msh:
+                                    s.msh = True
+                                    render(h, p, xs-40, ys-110, s.rnd_r, s.rnd_x, s.rnd_y)
+                                    kek = 'BOB Mesh\nRendered from file data.'
+                                    tw(
+                                        parent=p,
+                                        text=kek,
+                                        position=(35, ys-130),
+                                        color=(0.5, 0.5, 0.5),
+                                        maxwidth=xs/4,
+                                        v_align='top'
+                                    )
+                                    s.rnd_t = tw(
+                                        editable=True,
+                                        parent=p,
+                                        size=(xs/10, 30),
+                                        color=(0.5, 0.5, 0.5),
+                                        maxwidth=xs/5,
+                                        text=str(s.rnd_r),
+                                        position=(35, 30),
+                                        allow_clear_button=False,
+                                        glow_type='uniform',
+                                        description='Render resolution, default is 64\nEnter'
+                                    )
+                                    tw(
+                                        parent=p,
+                                        text='Basic illustraion rendered\nSeek to control 3D axis',
+                                        maxwidth=xs/5,
+                                        position=(35, 75),
+                                        color=(0.5, 0.5, 0.5)
+                                    )
+                                    tw(
+                                        parent=p,
+                                        text=f"{cs(sc.PLAY_STATION_CROSS_BUTTON)} {cs(sc.DPAD_CENTER_BUTTON)} {cs(sc.RIGHT_ARROW)}",
+                                        rotate=s.rnd_x,
+                                        position=(25, 100),
+                                        h_align='center',
+                                        v_align='center',
+                                        scale=0.6,
+                                        selectable=True,
+                                        click_activate=True,
+                                        glow_type='uniform',
+                                        on_activate_call=CallPartial(s.rst_angle, 0),
+                                        color=(0.8, 0.2, 0.2),
+                                        size=(100, 100)
+                                    )
+                                    tw(
+                                        parent=p,
+                                        text=f"{cs(sc.PLAY_STATION_CIRCLE_BUTTON)} {cs(sc.DPAD_CENTER_BUTTON)} {cs(sc.RIGHT_ARROW)}",
+                                        rotate=s.rnd_y,
+                                        position=(95, 100),
+                                        h_align='center',
+                                        v_align='center',
+                                        scale=0.6,
+                                        selectable=True,
+                                        click_activate=True,
+                                        glow_type='uniform',
+                                        on_activate_call=CallPartial(s.rst_angle, 1),
+                                        color=(0.2, 0.8, 0.2),
+                                        size=(100, 100)
+                                    )
+                                else:
+                                    tw(
+                                        parent=p,
+                                        text=kek,
+                                        position=(xs/2-25, ys/2-35),
+                                        h_align='center',
+                                        v_align='center',
+                                        maxwidth=xs-100
+                                    )
             case 1:
                 match j:
                     case 0:
+                        # star
                         star = var('star')
                         c = var('cwd')
                         if c in star:
@@ -757,6 +1084,7 @@ class FileMan(MainWindow):
                         GUN()
                         s.fresh(skip=True)
                     case 1:
+                        # sort
                         xs, ys = 200, 230
                         s.wop()
 
@@ -795,14 +1123,16 @@ class FileMan(MainWindow):
                                 position=(20, ys-20-by-(by+10)*_),
                                 size=(xs-40, by),
                                 label=srt[_],
-                                oac=Call(s.surt, _, p),
+                                oac=CallPartial(s.surt, _, p),
                                 parent=p
                             )
                     case 2:
+                        # filter
                         s.flon = True
                         s.snd('deek')
                         s.fresh(skip=True)
                     case 3:
+                        # theme
                         ox, oy = s.size
                         xs = ys = min(ox / 2, oy / 2)
                         xs *= 1.3
@@ -819,7 +1149,7 @@ class FileMan(MainWindow):
                             xs, ys), stack_offset=(-100, 0), background=False, transition='in_scale', on_outside_click_call=nuke)
                         bw(parent=p, size=(xs+200, ys), bg='empty')
                         s.killme.append(p)
-                        iw(parent=p, size=(xs * 1.2, ys * 1.2), texture=gt('softRect'),
+                        iw(parent=p, size=((xs+200) * 1.2, ys * 1.2), texture=gt('softRect'),
                            opacity=[0.3, 0.7][s.amoled], position=(-xs * 0.1, -ys * 0.1), color=s.COL5)
                         iw(parent=p, texture=gt('white'), color=s.COL5,
                            opacity=0.7, size=(xs + 200, ys))
@@ -888,7 +1218,7 @@ class FileMan(MainWindow):
                             for l in range(20):
                                 ah = l / 19.0
                                 b = obw(
-                                    parent=p, position=(xs + l * ps, 47 + qs * 5 - qs * k), size=(ps + 2, qs / 2), label='', texture=gt('white'), enable_sound=False, on_activate_call=Call(f2, k, l),
+                                    parent=p, position=(xs + l * ps, 47 + qs * 5 - qs * k), size=(ps + 2, qs / 2), label='', texture=gt('white'), enable_sound=False, on_activate_call=CallPartial(f2, k, l),
                                     color=((ah, 0, 0) if k < 1 else (0, ah, 0) if k <
                                            2 else (0, 0, ah) if k < 3 else (ah, ah, ah))
                                 )
@@ -900,8 +1230,8 @@ class FileMan(MainWindow):
                             for y in range(3):
                                 z = x * 3 + y
                                 c = temp_colors[z]
-                                kids.append(bw(parent=p, position=(
-                                    20 + (bs + 10) * x, 20 + (bs + 10) * y), size=(bs, bs), color=c, textcolor=INV(c), oac=Call(f, z)))
+                                kids.append(bw(parent=p, position=(20 + (bs + 10) * x, 20 + (bs + 10) * y),
+                                            size=(bs, bs), color=c, textcolor=INV(c), oac=CallPartial(f, z)))
                         bw(parent=p, position=(xs + 5, 24 + qs),
                            size=(172, qs - 2), label='Save', oac=save)
 
@@ -921,12 +1251,12 @@ class FileMan(MainWindow):
             case 2:
                 match j:
                     case 0:
-                        if s.clpm:
+                        if s.clpm is not None:
                             s.btw("You're already in the middle of something")
                             return
                         c = var('cwd')
-                        n = join(c, 'new_file')
-                        while exists(n):
+                        n = os.path.join(c, 'new_file')
+                        while os.path.exists(n):
                             n += '_again'
                         try:
                             Path(n).touch()
@@ -936,28 +1266,179 @@ class FileMan(MainWindow):
                         except Exception as ex:
                             s.btw(str(ex))
                             return
-                        s.fresh(sl=n)
                         # rename
-                        s.act(0, 4, gay=True)
+                        s.fresh(sl=n, pren=(True, True))
                     case 1:
-                        if s.clpm:
+                        if s.clpm is not None:
                             s.btw("You're already in the middle of something")
                             return
                         c = var('cwd')
-                        n = join(c, 'new_folder')
-                        while exists(n):
+                        n = os.path.join(c, 'new_folder')
+                        while os.path.exists(n):
                             n += '_again'
                         try:
-                            mkdir(n)
+                            os.mkdir(n)
                         except PermissionError:
                             s.btw('Permission denied!')
                             return
                         except Exception as ex:
                             s.btw(str(ex))
                             return
-                        s.fresh(sl=n)
                         # rename
-                        s.act(0, 4)
+                        s.fresh(sl=n, pren=(True, False))
+
+    def edfile_s(s):
+        da = []
+        for _ in s.edfile_k:
+            da.append(tw(query=_)+'\n')
+        n = len(da)
+        h = s.sl[1]
+        try:
+            with open(h, 'w') as f:
+                f.writelines(da)
+        except Exception as e:
+            s.btw(str(e))
+        else:
+            GUN()
+            ss = ['', 's'][n != 1]
+            s.push(f'Wrote {n} line'+ss)
+        s.edfile_bye(True)
+
+    def edfile(s):
+        da = []
+        h = s.sl[1]
+        try:
+            with open(h, 'r') as f:
+                for _ in f.readlines():
+                    da.append(_.rstrip('\n'))
+        except Exception as e:
+            s.btw(str(e))
+            return
+        s.push('', du=0)
+        cw(s.kmep, transition='out_right')
+        s.wop()
+        s.killme.clear()
+        for _ in getattr(s, 'edfile_k', []):
+            _.delete()
+        s.edfile_k = []
+        xs, ys = s.size
+        p = cw(
+            parent=zw('overlay_stack'),
+            size=(xs, ys),
+            background=False,
+            transition='in_left'
+        )
+        s.killme.append(p)
+        iw(
+            parent=p,
+            size=(xs*1.2, ys*1.2),
+            texture=gt('softRect'),
+            opacity=[0.1, 0.3][s.amoled],
+            position=(-xs*0.1, -ys*0.1),
+            color=s.COL5
+        )
+        iw(
+            parent=p,
+            texture=gt('white'),
+            color=s.COL5,
+            opacity=0.8,
+            size=(xs, ys)
+        )
+        bw(
+            parent=p,
+            position=(xs-135, ys-70),
+            label='Save',
+            size=(110, 50),
+            text_scale=0.8,
+            oac=s.edfile_s
+        )
+        c = s.__class__
+        s.edfile_bye = lambda b: (
+            cw(p, transition='out_left'),
+            s.act(0, 5, zap=2),
+            s.laz(),
+            b or s.push('Nothing was saved!')
+        )
+        b = bw(
+            parent=p,
+            position=(20, ys-70),
+            label=cs(sc.BACK),
+            size=(50, 50),
+            text_scale=0.8,
+            oac=CallPartial(s.edfile_bye, False)
+        )
+        cw(p, cancel_button=b)
+        ix = xs-250
+        iw(
+            parent=p,
+            texture=gt('white'),
+            color=s.COL1,
+            position=(90, ys-72),
+            size=(ix, 54),
+            opacity=0.5
+        )
+        tw(
+            parent=p,
+            h_align='center',
+            v_align='center',
+            position=(xs/2-65, ys-60),
+            text=os.path.basename(h),
+            maxwidth=ix-50
+        )
+        fxs = xs-40
+        fys = ys-110
+        iw(
+            parent=p,
+            texture=gt('white'),
+            color=s.COL1,
+            opacity=0.5,
+            position=(20, 20),
+            size=(fxs, fys)
+        )
+        if not da:
+            return
+        n = len(da)
+        p2 = sw(
+            size=(fxs, fys),
+            parent=p,
+            position=(20, 20),
+            border_opacity=0,
+            color=s.COL5
+        )
+        rys = 30*n
+        p3 = cw(
+            background=False,
+            size=(fxs, rys),
+            parent=p2
+        )
+        p4 = hsw(
+            parent=p3,
+            border_opacity=0,
+            size=(fxs, rys)
+        )
+        rxs = max(GSW(max(da, key=GSW)+' '*5), fxs)
+        p5 = cw(
+            background=False,
+            parent=p4,
+            size=(rxs, rys)
+        )
+        for i, l in enumerate(da):
+            s.edfile_k.append(tw(
+                editable=True,
+                parent=p5,
+                position=(20, rys-i*30-35),
+                size=(rxs, 30),
+                text=l,
+                glow_type='uniform',
+                allow_clear_button=False,
+                maxwidth=rxs
+            ))
+        tl = tw(
+            text='',
+            position=(0, rys-60),
+            parent=p5
+        )
+        cw(p5, visible_child=tl)
 
     def surt(s, _, p):
         if _ == s.sorti:
@@ -1006,7 +1487,7 @@ class FileMan(MainWindow):
         s.COL_NUMBER = getattr(s, 'COL_NUMBER', (1.2, 1.2, 0.5))
         s.COL_OPERATOR = getattr(s, 'COL_OPERATOR', (1.5, 1.5, 1.5))
         s.COL_BRACKET = getattr(s, 'COL_BRACKET', (0.9, 0.9, 0.9))
-        s.COL_END_MARKER = getattr(s, 'COL_END_MARKER', (1.8, 0.6, 0.6))  # Neon Red for the marker
+        s.COL_END_MARKER = getattr(s, 'COL_END_MARKER', (1.8, 0.6, 0.6))
 
         da = s.statda
         end_marker = f'[End of chunk | Press {cs(sc.FAST_FORWARD_BUTTON)}]'
@@ -1016,9 +1497,10 @@ class FileMan(MainWindow):
             else:
                 da = da[s.statp:s.stat + s.statp]
         az = sum(s.statl)
-        lines = [_.replace('\\n', '\\'+"~"+"n") for _ in da.splitlines()]
+        lines = [_ for _ in da.splitlines(True)]
         zc = len(str(az + len(lines)))
-        da = '\\n'.join([f"{str(i+1+az).zfill(zc)} | {_}" for i, _ in enumerate(lines)])
+        ah = '\\n'
+        da = ah.join([f"{str(i+1+az).zfill(zc)} | {_.rstrip()}" for i, _ in enumerate(lines)])
         z = len(da)
         p0 = s.statp0
         fxs, fys = s.statsz
@@ -1032,7 +1514,7 @@ class FileMan(MainWindow):
         das = da.split('\\n')
         mm = len(max(das, key=len) or '')
         ldas = len(das)
-        s.statl.append(ldas)
+        s.statl.append(ldas-1)
         rxs = max(l * mm + 30, fxs)
         rys = max(hh * ldas, fys - 15)
         pos = (0, rys - 40)
@@ -1042,20 +1524,27 @@ class FileMan(MainWindow):
         q1 = cw(parent=p1, background=False, size=(rxs, fys))
         s.statkids += [q0, p1, q1]
 
-        # --- Main Rendering Loop ---
         i = 0
         nc = 0
         in_triple_comment = False
         triple_quote_char = None
-        is_first_char_offset_applied = False  # Flag for the critical offset
+        is_first_char_offset_applied = False
         off = zc + 3
         try:
-            mud = int(da[off] == '#')
+            mud = 0
+            try:
+                line_end = da.find('\\n', off)
+                if line_end == -1:
+                    line_end = len(da)
+                first_line = da[off:line_end]
+                if '#' in first_line:
+                    mud = 1
+            except IndexError:
+                mud = 0
         except IndexError:
             mud = 0
 
         while i < z:
-            # -- Priority 1: The End Marker --
             if not in_triple_comment and not mud and da.startswith(end_marker, i):
                 if not is_first_char_offset_applied:
                     po[0] -= l * 1.5
@@ -1069,7 +1558,6 @@ class FileMan(MainWindow):
                 i += len(end_marker)
                 continue
 
-            # -- Priority 2: Multi-line comment delimiters --
             if i + 2 < z and da[i:i+3] in ('"'*3, "'"*3):
                 chunk = da[i:i+3]
                 if not in_triple_comment or chunk == triple_quote_char * 3:
@@ -1090,21 +1578,53 @@ class FileMan(MainWindow):
                         nc += 1
                         i += 1
                     continue
-
-            # -- Priority 3: Newlines --
-            if i + 1 < z and da[i:i+2] == '\\n':
+            if i + 3 <= z and da[i] == '\\' and da[i+1:i+3] == ah:
+                if not is_first_char_offset_applied:
+                    po[0] -= l * 1.5
+                    is_first_char_offset_applied = True
+                big = nc < zc
+                po[0] += l
+                s.statkids.append(tw(text='\\', position=(
+                    po[0], po[1] - (3 if big else 0)), h_align='center', v_align='top', parent=q1, big=big, color=s.COL_OPERATOR))
+                nc += 1
+                po[0] = pos[0] - l * 1.5
+                po[1] -= hh
+                nc = 0
+                i += 3
+                try:
+                    mud = 0
+                    if not in_triple_comment:
+                        line_end = da.find('\\n', i)
+                        if line_end == -1:
+                            line_end = len(da)
+                        current_line = da[i:line_end]
+                        if '#' in current_line:
+                            mud = 1
+                except IndexError:
+                    mud = 0
+                continue
+            if i + 1 < z and da[i:i+2] == ah:
                 po[0] = pos[0]-l*1.5
                 po[1] -= hh
                 nc = 0
                 try:
-                    mud = int(da[i + 2 + off] == '#' and not in_triple_comment)
+                    mud = 0
+                    if not in_triple_comment:
+                        try:
+                            line_start = i + 2
+                            line_end = da.find('\\n', line_start)
+                            if line_end == -1:
+                                line_end = len(da)
+                            current_line = da[line_start:line_end]
+                            if '#' in current_line:
+                                mud = 1
+                        except IndexError:
+                            mud = 0
                 except IndexError:
                     mud = 0
                 i += 2
                 continue
 
-            # -- Priority 4: Render based on state (comment or code) --
-            # Apply the critical offset before rendering the first character
             if not is_first_char_offset_applied:
                 po[0] -= l * 1.5
                 is_first_char_offset_applied = True
@@ -1120,7 +1640,6 @@ class FileMan(MainWindow):
                 i += 1
                 continue
 
-            # -- Priority 5: Python Syntax Highlighting --
             char = da[i]
             token = char
             token_color = s.COL2
@@ -1161,9 +1680,20 @@ class FileMan(MainWindow):
         cw(q0, visible_child=tw(parent=q0, text='', position=(0, rys)))
         cw(q1, visible_child=tw(parent=q1, text='', position=(0, rys)))
 
+    def rst_angle(s, what):
+        if what:
+            s.rnd_y = 0
+        else:
+            s.rnd_x = 0
+        [_.delete() for _ in s.killme]
+        s.killme.clear()
+        s.act(0, 5, zap=True, gay=s.last_gay)
+        GUN()
+        s.push(f"Resetted {['X', 'Y'][what]} angle to 0 degrees")
+
     def stata(s, i):
         if not s.oops:
-            n = s.statp + s.stat*i
+            n = s.statp+s.stat*i
             ok = len(s.statda)
             if ok <= n:
                 s.btw('Reached EOF!', du=1)
@@ -1176,76 +1706,34 @@ class FileMan(MainWindow):
             if i < 0:
                 [s.statl.pop(-1) for _ in [0, 0]]
             s.itw()
+        elif s.msh:
+            t = tw(query=s.rnd_t)
+            if t.isdigit():
+                t = int(t)
+                if t > 0:
+                    if t > 1000:
+                        s.btw('Resolution too big!')
+                    else:
+                        s.rnd_r = t
+            if i > 0:
+                s.rnd_x += i*10
+                if s.rnd_x < 0:
+                    s.rnd_x = 360
+                elif s.rnd_x > 360:
+                    s.rnd_x = 0
+                s.push(f'Rendering X angle at {s.rnd_x} degrees')
+            else:
+                s.rnd_y += i*10
+                if s.rnd_y < 0:
+                    s.rnd_y = 360
+                elif s.rnd_y > 360:
+                    s.rnd_y = 0
+                s.push(f'Rendering Y angle at {s.rnd_y} degrees')
+            [_.delete() for _ in s.killme]
+            s.killme.clear()
+            s.act(0, 5, zap=True, gay=s.last_gay)
         else:
-            s.btw('No more open file buffers!')
-
-    def cpsharel(s):
-        l = s.vsharel()
-        if not l:
-            return
-        COPY(str(l))
-        s.ding(1, 1)
-        s.push(f"Copied '{l}' to clipboard!")
-
-    def opsharel(s):
-        l = s.vsharel()
-        if not l:
-            return
-        s.snd('deek')
-        open_url(l)
-
-    def vsharel(s):
-        l = getattr(s, 'sharel', 0)
-        if not l:
-            s.btw("Upload first!")
-            return
-        return l
-
-    def cupload(s):
-        c = s.uploadc
-        s.spyt = s.sharel = s.buf = s.uploadc = None
-        if c:
-            c.close()
-            s.ding(0, 0)
-            s.push('Cancelled!')
-        else:
-            s.laz()
-        cw(s.uploadp, transition='out_scale')
-
-    def upload(s):
-        f = s.sl[1]
-        s.ding(1, 0)
-        s.push('Uploading...')
-        Thread(target=Call(s._upload, f)).start()
-        s.spyt = tuck(0.2, Call(s.spy, s.on_upload), repeat=True)
-
-    def _upload(s, l):
-        try:
-            c = s.uploadc = GO('bashupload.com')
-            filename = basename(l)
-            url_path = '/' + filename
-            with open(l, 'rb') as f:
-                body = f.read()
-            headers = {'Content-Type': 'application/octet-stream'}
-            c.request('POST', url_path, body=body, headers=headers)
-            s.buf = c.getresponse().read().decode()
-        except Exception:
-            if s.uploadc:
-                s.buf = ''
-        finally:
-            if s.uploadc:
-                s.uploadc.close()
-                s.uploadc = s.sharel = None
-
-    def on_upload(s, t):
-        if not t:
-            s.btw("Couldn't upload")
-            return
-        s.sharel = t.splitlines()[5][5:]+'?download=1'
-        s.ding(0, 1)
-        s.push('Success!')
-        obw(s.cpsharelb, label='Copy Direct URL')
-        obw(s.opsharelb, label=s.sharel)
+            s.btw('No buffers to cycle!')
 
     def ding(s, i, j):
         a = ['Small', '']
@@ -1272,7 +1760,7 @@ class FileMan(MainWindow):
         s.snd('deek')
         s.fresh(skip=c != 4)
 
-    def fresh(s, skip=False, sl=None):
+    def fresh(s, skip=False, sl=None, pren=(False, False)):
         if s.gn:
             return
         rx, ry = res()
@@ -1283,7 +1771,8 @@ class FileMan(MainWindow):
         iw(s.bg, size=z)
         obw(s.bg2, size=z)
         iw(s.rect, size=(x*1.2, y*1.2), position=(-x*0.1, -y*0.1))
-        # docks, secs, btns
+        # cover
+        iw(s.coverbg, size=(x-40, y-270))
         h = (x-80)
         f = y-191
         v = 18
@@ -1352,9 +1841,19 @@ class FileMan(MainWindow):
         obw(s.rfb, position=(251+e, f), size=(50, 50))
         # pre
         obw(s.preb, position=(323+e, f), size=(50, 50))
-        # skip the rest
         if skip:
             return
+        s.coveri = 0.1
+        s.spyt = tuck(0.05, lambda: s.spy(CallPartial(s._fresh, x, y, sl, pren)), repeat=True)
+        aa = Thread(target=s.gfl)
+        aa.daemon = True
+        aa.start()
+
+    def gfl(s):
+        s.buf = s.gfull()
+
+    def _fresh(s, x, y, sl, pren, fl, greet=False):
+        s.coveri = -0.1
         # drop
         s.droc()
         # oke
@@ -1371,18 +1870,15 @@ class FileMan(MainWindow):
         s.rpush()
         # files
         p = s.yesp2
-        [_.delete() for _ in s.fkids]
-        s.fkids.clear()
-        [_.delete() for _ in s.ftrash]
-        s.ftrash.clear()
-        [_.delete() for _ in s.fcons]
-        s.fcons.clear()
+        for aa in [s.fkids, s.ftrash, s.fcons]:
+            for ab in aa:
+                ab.delete()
+            aa.clear()
         [[i.delete() for i in j] for j in s.flkids]
         s.flkids.clear()
-        fl = s.gfull()
         u = s.rfl
         if s.flon and s.rfl:
-            fl = [_ for _ in fl if (_ == '..') or (u in basename(_))]
+            fl = [_ for _ in fl if (_ == '..') or (u in os.path.basename(_))]
             cur = s.sl[1]
             if cur:
                 if cur in fl:
@@ -1394,8 +1890,8 @@ class FileMan(MainWindow):
         sw(s.yesp1, size=(sx, sy-40))
         cw(s.yesp2, size=(sx, rsy))
         tw(s.lmao, position=(0, rsy))
-        iw(s.yesbg, size=(sx, sy))
-        iw(s.yesbg2, size=(sx, 40), position=(20, sy-20))
+        iw(s.yesbg, size=(sx-3, sy))
+        iw(s.yesbg2, size=(sx, 40), position=(16, sy-20))
         # files
         for i, _ in enumerate(fl):
             if _ == sl:
@@ -1416,13 +1912,14 @@ class FileMan(MainWindow):
                     v_align='center',
                     selectable=True,
                     click_activate=True,
-                    on_activate_call=Call(s._sl, i, _, fl),
+                    on_activate_call=CallPartial(s._sl, i, _, fl),
                     glow_type='uniform',
-                    allow_clear_button=False
+                    allow_clear_button=False,
+                    color=s.COL2
                 )
                 if s.flon and u and not k:
                     ci = 0
-                    bn = basename(_)
+                    bn = os.path.basename(_)
                     ret = []
                     while True:
                         nxt = bn.find(u, ci)
@@ -1452,6 +1949,10 @@ class FileMan(MainWindow):
             if _ == sl:
                 cw(s.yesp2, visible_child=t)
         s.slco(fl)
+        if greet:
+            s.ready()
+        if pren[0]:
+            s.act(0, 4, gay=pren[1])
 
     def onfl(s):
         s.rfl = tw(query=s.fltxt)
@@ -1468,7 +1969,7 @@ class FileMan(MainWindow):
         ty = s.gtype(_)
         t = (
             'replayIcon' if _ == '..' else
-            'folder' if isdir(_) else
+            'folder' if os.path.isdir(_) else
             'tv' if ty == 'Replay' else
             'audioIcon' if ty == 'Audio' else
             'graphicsIcon' if ty == 'Texture' else
@@ -1479,13 +1980,12 @@ class FileMan(MainWindow):
         return gt(t)
 
     def slco(s, fl):
-        # cancel rename
         if s.clp == 4:
             s.cancel()
         sli = s.sl[0]
         for i, g in enumerate(zip(fl, s.fkids, s.fcons)):
             _, w, r = g
-            c = [(s.COL10, s.COL11), (s.COL8, s.COL9)][isdir(_)][sli == i]
+            c = [(s.COL10, s.COL11), (s.COL8, s.COL9)][os.path.isdir(_)][sli == i]
             tw(w, color=c, editable=False)
             iw(r, color=c)
         for i, z in enumerate(s.flkids):
@@ -1494,7 +1994,7 @@ class FileMan(MainWindow):
 
     def _sl(s, i, _, fl):
         if s.sl[0] == i:
-            if isdir(_):
+            if os.path.isdir(_):
                 s.cd(_)
             else:
                 s.act(0, 5, gay=True)
@@ -1503,24 +2003,24 @@ class FileMan(MainWindow):
         s.slco(fl)
 
     def gdata(s, _):
-        b = isdir(_)
+        b = os.path.isdir(_)
         try:
-            mt = DT.fromtimestamp(getmtime(_)).strftime('%m/%d/%Y %I:%M %p')
+            mt = DT.fromtimestamp(os.path.getmtime(_)).strftime('%m/%d/%Y %I:%M %p')
         except:
             mt = '?'
         try:
-            sz = FMT(getsize(_))
+            sz = FMT(os.path.getsize(_))
         except:
             sz = '?'
         return (
-            basename(_),
+            os.path.basename(_),
             s.gtype(_),
             '' if b else mt,
             '' if b else sz
         )
 
     def gtype(s, _):
-        if isdir(_):
+        if os.path.isdir(_):
             return ['Folder', 'Parent'][_ == '..']
         f = 'File'
         h = guess_type(_)[0] or f
@@ -1540,32 +2040,39 @@ class FileMan(MainWindow):
 
     def gfull(s):
         c = var('cwd')
-        h = []
-        if dirname(c) != c:
-            h = ['..']
-        if not access(c, R_OK):
+        h = ['..'] if os.path.dirname(c) != c else []
+        if not os.access(c, os.R_OK):
             return h
-        items = [join(c, _) for _ in ls(c)]
-        da = {}
-        for item in items:
-            name, item_type, date_modified_str, _ = s.gdata(item)
-            try:
-                date_sortable = DT.strptime(
-                    date_modified_str, '%m/%d/%Y %I:%M %p') if date_modified_str else DT.min
-            except:
-                date_sortable = DT.min
-            try:
-                mt = getmtime(item)
-            except:
-                mt = 0
-            da[item] = (basename(item).lower(), item_type.lower(), date_sortable, mt, isdir(item))
-        return h + sorted(items, key=lambda i: (
-            not da[i][4],
-            da[i][0] if s.sorti == 0 else
-            da[i][1] if s.sorti == 1 else
-            da[i][2] if s.sorti == 2 else
-            da[i][3]
-        ))
+        sort_key_map = {0: 1, 1: 2, 2: 3}
+        sort_index = sort_key_map.get(s.sorti, 4)
+        items_with_metadata = []
+        try:
+            with os.scandir(c) as it:
+                for entry in it:
+                    try:
+                        _, item_type, date_modified_str, _ = s.gdata(entry.path)
+                        try:
+                            date_sortable = DT.strptime(
+                                date_modified_str, '%m/%d/%Y %I:%M %p') if date_modified_str else DT.min
+                        except ValueError:
+                            date_sortable = DT.min
+                        items_with_metadata.append(
+                            (
+                                entry.path,
+                                entry.name.lower(),
+                                item_type.lower(),
+                                date_sortable,
+                                entry.stat().st_mtime,
+                                not entry.is_dir()
+                            )
+                        )
+                    except OSError:
+                        continue
+        except OSError:
+            return h
+        sorted_list = sorted(items_with_metadata, key=lambda item: (item[5], item[sort_index]))
+        final_paths = [item[0] for item in sorted_list]
+        return h + final_paths
 
     def pre(s):
         s.wop()
@@ -1600,7 +2107,8 @@ class FileMan(MainWindow):
         )
         p2 = sw(
             parent=p,
-            size=(xs, ys)
+            size=(xs, ys),
+            color=s.COL5
         )
         rys = 30*len(r)
         p3 = cw(
@@ -1619,7 +2127,7 @@ class FileMan(MainWindow):
                 click_activate=True,
                 selectable=True,
                 glow_type='uniform',
-                on_activate_call=Call(s.pres, k)
+                on_activate_call=CallPartial(s.pres, k)
             )
 
     def pres(s, k):
@@ -1630,31 +2138,28 @@ class FileMan(MainWindow):
     def _pre(s):
         e = app.env
         c = e.cache_directory
-        d = dirname
-        f = join(d(c), 'ballistica_files', 'ba_data')
+        d = os.path.dirname
+        f = os.path.join(d(c), 'ballistica_files', 'ba_data')
         g = cs(sc.LOGO_FLAT)+' '
         return [
-            *[(cs(sc.DPAD_CENTER_BUTTON)+' '+(basename(_) or _), _) for _ in var('star')],
+            *[(cs(sc.DPAD_CENTER_BUTTON)+' '+(os.path.basename(_) or _), _) for _ in var('star')],
             (g+'Mods', e.python_directory_user),
             (g+'Replays', rdir()),
             (g+'Config', e.config_directory),
             (g+'Cache', c),
             (g+'Files', f),
-            (g+'Python', join(f, 'python')),
-            (g+'Meshes', join(f, 'meshes')),
-            (g+'Audio', join(f, 'audio')),
-            (g+'Textures', join(f, 'textures'))
+            (g+'Python', os.path.join(f, 'python'))
         ]
 
     def rf(s):
         s.snd('ding')
         s.fresh()
         c = var('cwd')
-        s.push('Refreshed '+(basename(c) or c))
+        s.push('Refreshed '+(os.path.basename(c) or c))
 
     def up(s):
         o = var('cwd')
-        n = dirname(o)
+        n = os.path.dirname(o)
         if o == n:
             s.eno = 2
             s.nah()
@@ -1665,15 +2170,15 @@ class FileMan(MainWindow):
 
     def glike(s):
         c = var('cwd')
-        if not access(c, R_OK):
-            s.eno = not access(c, X_OK)
+        if not os.access(c, os.R_OK):
+            s.eno = not os.access(c, os.X_OK)
             s.nah()
             return []
-        a = ls(c)
+        a = os.listdir(c)
         f = []
         for _ in a:
-            j = join(c, _)
-            if isdir(j):
+            j = os.path.join(c, _)
+            if os.path.isdir(j):
                 f.append(j)
         r = [_ for _ in f if _.startswith(s.url)]
         return r
@@ -1735,7 +2240,7 @@ class FileMan(MainWindow):
                 selectable=True,
                 click_activate=True,
                 glow_type='uniform',
-                on_activate_call=Call(s.cd, _),
+                on_activate_call=CallPartial(s.cd, _),
                 size=(GSW(_), 30)
             ))
             s.drkids.append(tw(
@@ -1798,14 +2303,24 @@ class FileMan(MainWindow):
         if not s.dro:
             s.drop(1)
 
+    def ragequit(s):
+        try:
+            s.bye()
+        except:
+            pass
+
     def urlspy(s):
         if s.gn:
             return
-        s.url = tw(query=s.urla)
-        b1 = exists(s.url)
-        b2 = isdir(s.url)
-        g1 = access(var('cwd'), R_OK)
-        g2 = access(s.url, X_OK)
+        try:
+            s.url = tw(query=s.urla)
+        except:
+            s.ragequit()
+            return
+        b1 = os.path.exists(s.url)
+        b2 = os.path.isdir(s.url)
+        g1 = os.access(var('cwd'), os.R_OK)
+        g2 = os.access(s.url, os.X_OK)
         b = b1 and b2 and g1 and g2
         av = not b1 and g1 and not g2 and s.drol
         if b or av:
@@ -1826,11 +2341,11 @@ class FileMan(MainWindow):
         )
         tw(s.urlt, text=s.url+[' ', '|'][s.urlbln or q], color=co)
         s.urlo = s.url
-        if can or isdir(s.url):
+        if can or os.path.isdir(s.url):
             return
         # complete
-        f = dirname(s.url)
-        if not exists(f):
+        f = os.path.dirname(s.url)
+        if not os.path.exists(f):
             return
         if f == lurl:
             return
@@ -1838,12 +2353,12 @@ class FileMan(MainWindow):
 
     def cd(s, t, dry=False):
         if t == '..':
-            t = dirname(var('cwd'))
+            t = os.path.dirname(var('cwd'))
         s.sl = (None, None)
         if s.flon and s.rfl:
             s.push("Filter is active! Press 'X' to cancel.", du=1.2, color=s.COL3)
         var('cwd', t)
-        if s.eno != 1 and not access(t, X_OK):
+        if s.eno != 1 and not os.access(t, os.X_OK):
             s.eno = 1
             s.nah()
         0 if dry else tw(s.urla, text=t)
@@ -1879,8 +2394,116 @@ class FileMan(MainWindow):
         s.urlbln = False
 
 
-# Tools and Resources
-# Lambda means it won't be stored in memory unless called
+def render(h, p, xs, ys, resolution=64, x_angle=0, y_angle=0):
+    with open(h, 'rb') as f:
+        data = f.read()
+    vertices = []
+    offset = 16
+    best_vertices = []
+    for stride in [12, 24, 32]:
+        test_vertices = []
+        test_offset = offset
+        while test_offset + 12 <= len(data):
+            try:
+                import struct
+                x, y, z = struct.unpack('<fff', data[test_offset:test_offset+12])
+                if (all(abs(coord) < 1000 for coord in [x, y, z]) and
+                        all(not (coord != coord) for coord in [x, y, z])):
+                    test_vertices.append((x, y, z))
+                test_offset += stride
+            except struct.error:
+                break
+        if len(test_vertices) > len(best_vertices):
+            best_vertices = test_vertices
+    vertices = best_vertices
+    if vertices and len(vertices) > 10:
+        x_rad = radians(x_angle)
+        y_rad = radians(y_angle)
+        rotated_vertices = []
+        cos_x, sin_x = cos(x_rad), sin(x_rad)
+        cos_y, sin_y = cos(y_rad), sin(y_rad)
+        for x, y, z in vertices:
+            y1 = y * cos_x - z * sin_x
+            z1 = y * sin_x + z * cos_x
+            x2 = x * cos_y + z1 * sin_y
+            z2 = -x * sin_y + z1 * cos_y
+            rotated_vertices.append((x2, y1, z2))
+        vertex_xs = [v[0] for v in rotated_vertices]
+        vertex_ys = [v[1] for v in rotated_vertices]
+        vertex_zs = [v[2] for v in rotated_vertices]
+        min_x, max_x = min(vertex_xs), max(vertex_xs)
+        min_y, max_y = min(vertex_ys), max(vertex_ys)
+        min_z, max_z = min(vertex_zs), max(vertex_zs)
+        range_x = max_x - min_x
+        range_y = max_y - min_y
+        range_z = max_z - min_z
+        if range_x > 0 and range_y > 0:
+            grid_size = resolution
+            occupancy_grid = {}
+            depth_grid = {}
+            for vx, vy, vz in rotated_vertices:
+                grid_x = int((vx - min_x) / range_x * (grid_size - 1))
+                grid_y = int((vy - min_y) / range_y * (grid_size - 1))
+                key = (grid_x, grid_y)
+                occupancy_grid[key] = True
+                if range_z > 0:
+                    normalized_depth = (vz - min_z) / range_z
+                else:
+                    normalized_depth = 0.5
+                depth_grid[key] = normalized_depth
+            filled_grid = dict(occupancy_grid)
+            if occupancy_grid:
+                occupied_xs = [k[0] for k in occupancy_grid.keys()]
+                occupied_ys = [k[1] for k in occupancy_grid.keys()]
+                bound_min_x, bound_max_x = min(occupied_xs), max(occupied_xs)
+                bound_min_y, bound_max_y = min(occupied_ys), max(occupied_ys)
+                for scan_y in range(bound_min_y, bound_max_y + 1):
+                    line_cells = [
+                        (x, scan_y) for x in range(bound_min_x, bound_max_x + 1)
+                        if (x, scan_y) in occupancy_grid
+                    ]
+                    if len(line_cells) >= 2:
+                        line_cells.sort(key=lambda cell: cell[0])
+                        left_x = line_cells[0][0]
+                        right_x = line_cells[-1][0]
+                        for fill_x in range(left_x, right_x + 1):
+                            fill_key = (fill_x, scan_y)
+                            if fill_key not in filled_grid:
+                                depth_ratio = (fill_x - left_x) / max(1, right_x - left_x)
+                                left_depth = depth_grid.get((left_x, scan_y), 0.5)
+                                right_depth = depth_grid.get((right_x, scan_y), 0.5)
+                                interpolated_depth = left_depth + \
+                                    (right_depth - left_depth) * depth_ratio
+                                filled_grid[fill_key] = True
+                                depth_grid[fill_key] = interpolated_depth
+            if filled_grid:
+                center_x = xs // 2
+                center_y = ys // 2
+                max_range = max(range_x, range_y)
+                scale = min(xs, ys) * 0.8 / max_range
+                pixel_size = max(1, int(scale / grid_size * 2))
+                for (gx, gy), _ in filled_grid.items():
+                    world_x = min_x + (gx / (grid_size - 1)) * range_x
+                    world_y = min_y + (gy / (grid_size - 1)) * range_y
+                    scaled_x = (world_x - (min_x + max_x) / 2) * scale
+                    scaled_y = (world_y - (min_y + max_y) / 2) * scale
+                    x = int(center_x + scaled_x - pixel_size // 2)
+                    y = int(center_y + scaled_y - pixel_size // 2)
+                    depth = depth_grid.get((gx, gy), 0.5)
+                    brightness = 0.3 + depth * 0.7
+                    r = brightness
+                    g = brightness
+                    b = brightness
+                    if 0 <= x < xs - pixel_size and 0 <= y < ys - pixel_size:
+                        iw(
+                            parent=p,
+                            position=(x+20, y+20),
+                            size=(pixel_size, pixel_size),
+                            texture=gt('white'),
+                            color=(r, g, b)
+                        )
+
+
 def UI(): return app.ui_v1
 
 
@@ -1897,9 +2520,35 @@ def FMT(size): return (
 def GUN(): return gs('gunCocking').play()
 
 
-def BASE(): return join(dirname(app.env.cache_directory), 'ballistica_files', 'ba_data')
-def AUDIO(): return ls(join(BASE(), 'audio'))
-def TEX(): return ls(join(BASE(), 'textures'))
+def _snake(n):
+    return re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', n).lower()
+
+
+def _find(kind, name):
+    n = _snake(os.path.splitext(name)[0])
+    for w in (_CMA, _UIA, _CLA):
+        grp = getattr(w, kind, None)
+        h = getattr(grp, n, None) if grp is not None else None
+        if h is not None and callable(getattr(h, 'get', None)):
+            return h
+
+
+def gt(n):
+    h = _find('textures', n)
+    if h is None:
+        raise KeyError(f'No texture asset named {n!r}')
+    return h.get()
+
+
+def gs(n):
+    h = _find('audio', n)
+    if h is None:
+        raise KeyError(f'No sound asset named {n!r}')
+    return h.get()
+
+
+def HAST(bn): return _find('textures', bn) is not None
+def HASA(bn): return _find('audio', bn) is not None
 
 
 def SRT(): return ['Name', 'Type', 'Date Modifed', 'Size']
@@ -1921,8 +2570,6 @@ def COL(): return [
     (0, 1, 1)
 ]
 
-# Config
-
 
 def var(s, v=None):
     cfg = app.config
@@ -1935,12 +2582,10 @@ def con(v, t):
         var(v, t)
 
 
-# Default
-con('cwd', getcwd())
+con('cwd', os.getcwd())
 con('star', [])
 con('col', COL())
 
-# Patches
 f = SUB.on_screen_size_change
 SUB.on_screen_size_change = lambda *a, **k: (FileMan.resize(), f(*a, **k))
 bw = lambda *a, color=None, textcolor=None, oac=None, bg='white', label='', **k: obw(
@@ -1960,37 +2605,60 @@ bw = lambda *a, color=None, textcolor=None, oac=None, bg='white', label='', **k:
 
 
 class byBordd(Plugin):
-    def on_app_running(s):
-        FileMan.loadc()
-        teck(0.1, s.kang)
+    def __init__(s): return FileMan.loadc()
+    def on_app_running(s): return teck(0.1, s.kang)
+    def on_reload(s): return None
+
+    def post_reload(s):
+        for _ in FileMan.INS:
+            _.sweep()
+            _.bye()
 
     def kang(s):
-        from bauiv1lib.settings.allsettings import AllSettingsWindow as m
-        i = '__init__'
-        o = getattr(m, i)
-        setattr(m, i, lambda z, *a, **k: (o(z, *a, **k), s.mk(z))[0])
+        from dataclasses import replace
+        from typing import override
+        import bauiv1lib.settings.allsettingsdocui as sd
+        import bacommon.docui.v2 as dui2
+        from bacommon.docui.routes import PressSound
+        from bacommon.langstr import LangStrSpecValue
+        from bauiv1 import _classicassets as cla
+        from babase import UIScale
+        ACT = 'fileman'
+        Base = sd.AllSettingsController
 
-    def fix(s, p):
-        m = __import__('logging')
-        i = 'exception'
-        o = getattr(m, i)
-        setattr(m, i, lambda *a, **k: 0 if s.b == p.get_selected_child() else o(*a, **k))
+        class FileManSettingsController(Base):
+            @override
+            def fulfill_route(self, route):
+                resp = super().fulfill_route(route)
+                row = resp.page.rows[0]
+                if app.ui_v1.uiscale is not UIScale.SMALL:
+                    row.layout = dui2.ButtonRowLayout.FIXED
+                t = row.buttons[-1]
+                icon, label = t.decorations
+                row.buttons.append(replace(
+                    t,
+                    widget_id=ACT,
+                    selected=False,
+                    action=dui2.Local(immediate_local_action=ACT),
+                    decorations=[
+                        replace(icon, texture=cla.textures.folder),
+                        replace(label, text=LangStrSpecValue.literal('File Manager'))
+                    ]
+                ))
+                return resp
 
-    def mk(s, z):
-        s.fix(z._root_widget)
-        x, y = SCL((1000, 800), (900, 450))
-        s.b = obw(
-            position=(x*0.7, y*SCL(0.5, 0.9)),
-            parent=z._root_widget,
-            icon=gt('folder'),
-            size=(100, 30),
-            button_type='square',
-            label='Man',
-            enable_sound=False,
-            color=FileMan.COL1,
-            textcolor=FileMan.COL2,
-            on_activate_call=lambda: s.run(z)
-        )
+            @override
+            def get_local_action_press_sound(self, name):
+                if name == ACT:
+                    return PressSound.SWISH
+                return super().get_local_action_press_sound(name)
 
-    def run(s, z):
-        z.main_window_replace(new_window=FileMan(s.b))
+            @override
+            def local_action(self, action):
+                if action.name != ACT:
+                    return super().local_action(action)
+                w = action.window
+                if not w.main_window_has_control():
+                    return
+                w.main_window_replace(lambda: FileMan(action.widget))
+        sd.AllSettingsController = FileManSettingsController
