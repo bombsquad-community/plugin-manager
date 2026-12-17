@@ -7,8 +7,14 @@
 import logging
 import urllib.error
 import urllib.request
+import urllib.parse
 import http.client
 import socket
+import ipaddress
+import selectors
+import errno
+import time
+import itertools
 import json
 
 import re
@@ -20,9 +26,9 @@ import hashlib
 import weakref
 import threading
 import contextlib
-import concurrent.futures
 
 from dataclasses import replace
+from enum import StrEnum
 from typing import override
 from datetime import datetime
 
@@ -69,7 +75,7 @@ except (ImportError, AttributeError):
 # meant for engine bugs. On older builds it's just a named logger.
 logger = logging.getLogger("ba.user.pluginmanager")
 
-PLUGIN_MANAGER_VERSION = "1.2.4"
+PLUGIN_MANAGER_VERSION = "1.2.5"
 
 # Oldest BombSquad build (babase.app.env.engine_build_number) this release
 # runs on. CI copies it into this version's index.json entry, and plugin
@@ -95,15 +101,53 @@ HEADERS = {
 }
 PLUGIN_DIRECTORY = babase.app.env.python_directory_user
 
-NETWORK_REQUEST_TIMEOUT = 10  # seconds
-
 # The plugin manager's own entry in the game's config. StartupTasks
 # creates and fills it in on every launch (see setup_config()).
 CONFIG_KEY = "Community Plugin Manager"
 
+
+class ConfigKey(StrEnum):
+    """The keys in the plugin manager's config entry.
+
+    StrEnum members are strings, so they look up and save the same as the
+    plain strings already in players' configs. Don't change the values:
+    that would lose what players have saved under them.
+    """
+    CUSTOM_SOURCES = "Custom Sources"
+    INSTALLED_PLUGINS = "Installed Plugins"
+    SETTINGS = "Settings"
+    EXISTING_NUMBER_OF_PLUGINS = "Existing Number of Plugins"
+    # Consecutive failed self-updates; see UPDATE_FAILURES_BEFORE_NOTICE.
+    FAILED_UPDATE_ATTEMPTS = "Failed Update Attempts"
+    # In each INSTALLED_PLUGINS entry: the version installed.
+    VERSION = "version"
+
+
+class Setting(StrEnum):
+    """The toggles in the Settings window, kept under ConfigKey.SETTINGS.
+
+    Each one's value is both its config key and its checkbox label, and
+    the window lists them in this order. As with ConfigKey, changing a
+    value loses the players' choice saved under it.
+    """
+
+    def __new__(cls, label, default):
+        member = str.__new__(cls, label)
+        member._value_ = label
+        member.default = default
+        return member
+
+    AUTO_UPDATE_PLUGIN_MANAGER = "Auto Update Plugin Manager", True
+    AUTO_UPDATE_PLUGINS = "Auto Update Plugins", True
+    AUTO_ENABLE_PLUGINS = "Auto Enable Plugins After Installation", True
+    NOTIFY_NEW_PLUGINS = "Notify New Plugins", True
+    # Network looks hosts up over HTTPS, for networks whose DNS blocks or
+    # misdirects GitHub, falling back to the system resolver when it can't.
+    DNS_OVER_HTTPS = "Use DNS over HTTPS", True
+
+
 # Consecutive failed self-updates (kept in the config) before the player
 # is told to reinstall by hand.
-UPDATE_FAILURES_CONFIG_KEY = "Failed Update Attempts"
 UPDATE_FAILURES_BEFORE_NOTICE = 3
 
 
@@ -112,24 +156,25 @@ def _plugman_config():
     return babase.app.config[CONFIG_KEY]
 
 
+def _setting(setting):
+    """A Setting's saved value, or its default before one is saved.
+
+    Safe before StartupTasks.setup_config() has filled the config in, and
+    from any thread.
+    """
+    settings = babase.app.config.get(CONFIG_KEY, {}).get(ConfigKey.SETTINGS, {})
+    return settings.get(setting, setting.default)
+
+
 def _set_update_failures(count):
     config = _plugman_config()
-    if config[UPDATE_FAILURES_CONFIG_KEY] != count:
-        config[UPDATE_FAILURES_CONFIG_KEY] = count
+    if config[ConfigKey.FAILED_UPDATE_ATTEMPTS] != count:
+        config[ConfigKey.FAILED_UPDATE_ATTEMPTS] = count
         babase.app.config.commit()
 
 
 loop = babase.app.asyncio_loop
 pool = babase.app.threadpool
-
-# babase.app.threadpool (aka `pool`, also wired up as the asyncio loop's
-# default executor) is reserved for short parallel work and warns/starves
-# on long-running tasks. Network requests routinely run past that, so they
-# get their own small dedicated pool instead.
-_network_pool = concurrent.futures.ThreadPoolExecutor(
-    max_workers=4,
-    thread_name_prefix="PluginManagerNetwork",
-)
 
 
 open_popups = []
@@ -144,6 +189,48 @@ def _remove_popup(popup):
         open_popups.remove(popup)
     except ValueError:
         pass
+
+
+# At small UI scale main windows fill the screen the way the game's own
+# do (see bauiv1lib.template): the window is made bigger than any screen
+# so its edges never show, and its layout goes in the middle of it.
+SMALL_SCALE_WINDOW_SIZE = (1400, 1200)
+
+
+def _main_window_size(content_size):
+    """The size to give a main window whose layout is `content_size`."""
+    if _uiscale() is bui.UIScale.SMALL:
+        return SMALL_SCALE_WINDOW_SIZE
+    return content_size
+
+
+def _centered_content(root_widget, content_size):
+    """What a main window's layout goes in: `root_widget` itself, or at
+    small scale a transparent container centred in it.
+    """
+    if _uiscale() is not bui.UIScale.SMALL:
+        return root_widget
+    return bui.containerwidget(
+        parent=root_widget,
+        size=content_size,
+        position=((SMALL_SCALE_WINDOW_SIZE[0] - content_size[0]) / 2,
+                  (SMALL_SCALE_WINDOW_SIZE[1] - content_size[1]) / 2),
+        background=False,
+    )
+
+
+def _close_open_popups():
+    """Close the popups open over a main window that is going away.
+
+    A main window is recreated when navigating back to it or when the UI
+    scale changes, and popups left over the old one would outlive it
+    (see PR #390).
+    """
+    for pup in open_popups:
+        try:
+            bui.containerwidget(edit=pup._root_widget, transition='out_scale')
+        except Exception:
+            pass
 
 
 def _runs_on_this_build(info):
@@ -237,211 +324,415 @@ class CategoryMetadataParseError(Exception):
     pass
 
 
-@contextlib.contextmanager
-def network_errors_as_urlerror():
-    """Normalize network failures into urllib.error.URLError.
+class Network:
+    """Every network request the plugin manager makes.
 
-    Every caller in here reports connectivity problems by catching
-    URLError, but urllib only guarantees that shape while it is building
-    the request. Once urlopen() has returned, a socket timeout surfaces
-    as a bare TimeoutError and a truncated/dropped response as an
-    http.client.HTTPException, both of which sail past those handlers.
-    Since NETWORK_REQUEST_TIMEOUT made timeouts reachable at all, wrap
-    the whole fetch so callers only ever have one exception to catch.
+    Requests run on threads of their own (see _run()), through a urllib
+    opener whose connections try a host's addresses side by side (see
+    _create_connection()), and come back as bytes or a file on disk.
+    Connectivity problems of any kind surface as urllib.error.URLError.
+    Only the class is used, never an instance.
     """
-    try:
-        yield
-    except urllib.error.URLError:
-        # Includes HTTPError; already the shape callers expect.
-        raise
-    except (TimeoutError, http.client.HTTPException) as e:
-        raise urllib.error.URLError(e) from e
 
+    REQUEST_TIMEOUT = 10  # seconds
+    # Seconds to wait before also trying a host's next address while the
+    # earlier ones are still connecting (RFC 8305's connection attempt delay).
+    CONNECT_ATTEMPT_DELAY = 0.25
+    # Requests that run at once; the rest wait for a turn.
+    MAX_CONCURRENT_REQUESTS = 4
+    _request_slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 
-def send_network_request(request):
-    """Fetch `request` and return its full body as bytes.
+    # Public DNS over HTTPS servers with a JSON API, and their query paths,
+    # tried in this order until one answers (see _resolve_over_https()).
+    _DOH_SERVERS = {
+        "dns.google": "/resolve",
+        "cloudflare-dns.com": "/dns-query",
+        "dns.adguard-dns.com": "/resolve",
+    }
+    # Hosts that are never looked up, like /etc/hosts: the DNS over HTTPS
+    # servers' published addresses, so no part of a lookup goes through
+    # the system resolver. TLS still checks each server's certificate
+    # against its name.
+    _STATIC_HOSTS = {
+        "dns.google": (
+            "8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"),
+        "cloudflare-dns.com": (
+            "1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"),
+        "dns.adguard-dns.com": (
+            "94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"),
+    }
+    # Seconds a server gets before the next is tried. They answer in well
+    # under one, and a lookup waits for this on each server that's blocked.
+    DOH_TIMEOUT = 5
+    # Seconds to use the system resolver for, once every server has failed,
+    # rather than have each request wait on all of them again.
+    DOH_RETRY_AFTER = 60
+    # The server that last answered, tried first next time, so one that's
+    # blocked only costs a timeout once.
+    _doh_server = "dns.google"
+    _doh_failed_until = 0.0
+    # Host -> (addresses, time.monotonic() they expire at).
+    _doh_cache = {}
+    # Held for a lookup, so requests for the same host share one.
+    _doh_lock = threading.Lock()
 
-    The body is read here rather than handed back unread, because reading
-    it is itself a blocking call that can time out, and callers await this
-    from the event loop thread, where doing so would both stall the game
-    and raise outside network_errors_as_urlerror()'s reach.
-    """
-    with network_errors_as_urlerror():
-        with urllib.request.urlopen(request, timeout=NETWORK_REQUEST_TIMEOUT) as response:
-            return response.read()
+    # Built on first use (see _urlopen()).
+    _opener = None
+    _opener_lock = threading.Lock()
 
+    # Set at app shutdown so requests stop rather than start or keep
+    # connecting.
+    _shutting_down = threading.Event()
+    # The HTTP connections requests have open, so shutdown can close them.
+    _open_connections = weakref.WeakSet()
+    _open_connections_lock = threading.Lock()
 
-async def async_send_network_request(request):
-    content = await loop.run_in_executor(_network_pool, send_network_request, request)
-    return content
+    @classmethod
+    async def send(cls, request):
+        """Fetch `request` and return its full body as bytes."""
+        return await cls._run(cls._send, request)
 
+    @classmethod
+    async def download(cls, request, file, md5sum=None, retries=3):
+        """Save `request`'s body to `file` and return it as bytes.
 
-def stream_network_response_to_file(request, file, md5sum=None, retries=3):
-    chunk_size = 16 * 1024
-    content = b""
-    with network_errors_as_urlerror():
-        with urllib.request.urlopen(request, timeout=NETWORK_REQUEST_TIMEOUT) as response:
-            with open(file, "wb") as fout:
-                while True:
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    fout.write(chunk)
-                    content += chunk
-    if md5sum and hashlib.md5(content).hexdigest() != md5sum:
-        if retries <= 0:
-            raise MD5CheckSumFailed("MD5 checksum match failed.")
-        return stream_network_response_to_file(
-            request,
-            file,
-            md5sum=md5sum,
-            retries=retries-1,
-        )
-    return content
+        With `md5sum`, a body that doesn't match it is fetched again, up
+        to `retries` more times, before MD5CheckSumFailed is raised.
+        """
+        return await cls._run(cls._download, request, file, md5sum, retries)
 
+    @classmethod
+    async def shutdown(cls) -> None:
+        """Make the requests in flight fail now, for app shutdown.
 
-async def async_stream_network_response_to_file(request, file, md5sum=None, retries=3):
+        Nothing waits for their threads: they're daemon threads, which
+        Python drops at exit, so even one stuck where nothing can interrupt
+        it (a system DNS lookup) can't hold the game up.
+        """
+        cls._abort()
 
-    content = await loop.run_in_executor(
-        _network_pool,
-        stream_network_response_to_file,
-        request,
-        file,
-        md5sum,
-        retries,
-    )
-    return content
+    @classmethod
+    async def _run(cls, fn, *args):
+        """Await blocking `fn(*args)`, run on a daemon thread of its own.
+
+        Not babase.app.threadpool, which is for short work, and not a
+        ThreadPoolExecutor either: Python joins its workers at exit, so one
+        stuck in a DNS lookup would hold up the game's exit.
+        """
+        future = loop.create_future()
+
+        def settle(setter, value):
+            # The awaiting task may have been cancelled meanwhile.
+            if not future.done():
+                setter(value)
+
+        def work():
+            with cls._request_slots:
+                try:
+                    outcome = (future.set_result, fn(*args))
+                except BaseException as e:
+                    outcome = (future.set_exception, e)
+            try:
+                loop.call_soon_threadsafe(settle, *outcome)
+            except RuntimeError:
+                # The loop is closed: the game is exiting.
+                pass
+
+        threading.Thread(target=work, name="PluginManagerNetwork", daemon=True).start()
+        return await future
+
+    @classmethod
+    def _urlopen(cls, request, timeout=REQUEST_TIMEOUT):
+        """urllib.request.urlopen(), connecting the way requests here do."""
+        with cls._opener_lock:
+            if cls._opener is None:
+                # Built here, on a request's thread, rather than at import on
+                # the game's: it loads the system's CA certificates.
+                # build_opener() keeps its other default handlers (proxies,
+                # redirects).
+                cls._opener = urllib.request.build_opener(cls._HTTPHandler, cls._HTTPSHandler)
+        return cls._opener.open(request, timeout=timeout)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _errors_as_urlerror():
+        """Normalize network failures into urllib.error.URLError.
+
+        Every caller in here reports connectivity problems by catching
+        URLError, but urllib only guarantees that shape while it is building
+        the request. Once urlopen() has returned, a socket timeout surfaces
+        as a bare TimeoutError and a truncated/dropped response as an
+        http.client.HTTPException, both of which sail past those handlers.
+        Since REQUEST_TIMEOUT made timeouts reachable at all, wrap the whole
+        fetch so callers only ever have one exception to catch.
+        """
+        try:
+            yield
+        except urllib.error.URLError:
+            # Includes HTTPError; already the shape callers expect.
+            raise
+        except (TimeoutError, http.client.HTTPException) as e:
+            raise urllib.error.URLError(e) from e
+
+    @classmethod
+    def _send(cls, request):
+        # The body is read here rather than handed back unread, because
+        # reading it is itself a blocking call that can time out, and
+        # send()'s callers are on the event loop thread, where doing so
+        # would both stall the game and raise outside
+        # _errors_as_urlerror()'s reach.
+        with cls._errors_as_urlerror():
+            with cls._urlopen(request) as response:
+                return response.read()
+
+    @classmethod
+    def _download(cls, request, file, md5sum, retries):
+        chunk_size = 16 * 1024
+        content = b""
+        with cls._errors_as_urlerror():
+            with cls._urlopen(request) as response:
+                with open(file, "wb") as fout:
+                    while True:
+                        chunk = response.read(chunk_size)
+                        if not chunk:
+                            break
+                        fout.write(chunk)
+                        content += chunk
+        if md5sum and hashlib.md5(content).hexdigest() != md5sum:
+            if retries <= 0:
+                raise MD5CheckSumFailed("MD5 checksum match failed.")
+            return cls._download(request, file, md5sum, retries - 1)
+        return content
+
+    @classmethod
+    def _abort(cls):
+        """Make the requests in flight fail now, and any new ones at once.
+
+        Closing the connections' sockets ends reads that would otherwise
+        wait out REQUEST_TIMEOUT. socket.socket.shutdown() is called
+        directly because SSLSocket's own shutdown() also unwraps the TLS
+        layer under the worker that is still reading from it.
+        """
+        cls._shutting_down.set()
+        with cls._open_connections_lock:
+            connections = list(cls._open_connections)
+        for connection in connections:
+            sock = connection.sock
+            if sock is None:
+                continue
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                # Not connected (yet, or any more).
+                pass
+
+    @classmethod
+    def _create_connection(cls, address, timeout, source_address=None):
+        """socket.create_connection(), racing a host's addresses.
+
+        socket.create_connection() tries the addresses one after another and
+        gives each the full timeout, so a host whose first addresses can't be
+        reached takes a timeout for each of them. raw.githubusercontent.com
+        lists four IPv6 addresses first, and on a network where IPv6 is
+        broken every request waited 40 seconds before reaching IPv4. Here
+        another attempt starts every CONNECT_ATTEMPT_DELAY seconds, with the
+        address families taking turns, the first to connect is used, and
+        `timeout` bounds the whole connect rather than each attempt.
+        """
+        host, port = address
+        # Looking the host up counts against the timeout too.
+        deadline = time.monotonic() + timeout
+        addrinfos = cls._getaddrinfo(host, port, deadline)
+        by_family = {}
+        for addrinfo in addrinfos:
+            by_family.setdefault(addrinfo[0], []).append(addrinfo)
+        to_try = [addrinfo
+                  for turn in itertools.zip_longest(*by_family.values())
+                  for addrinfo in turn if addrinfo is not None]
+        in_progress = {0, errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK,
+                       getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)}
+
+        next_attempt = 0.0
+        selector = selectors.DefaultSelector()
+        connecting = []
+        errors = []
+        connected = None
+        try:
+            while connected is None:
+                if cls._shutting_down.is_set():
+                    raise OSError("The game is shutting down.")
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError(f"Timed out connecting to {host}:{port}.")
+                if to_try and (now >= next_attempt or not connecting):
+                    family, type_, proto, _, sockaddr = to_try.pop(0)
+                    next_attempt = now + cls.CONNECT_ATTEMPT_DELAY
+                    sock = socket.socket(family, type_, proto)
+                    try:
+                        sock.setblocking(False)
+                        if source_address:
+                            sock.bind(source_address)
+                        result = sock.connect_ex(sockaddr)
+                        if result not in in_progress:
+                            raise OSError(result, os.strerror(result))
+                    except OSError as e:
+                        errors.append(e)
+                        sock.close()
+                        continue
+                    connecting.append(sock)
+                    selector.register(sock, selectors.EVENT_WRITE)
+                    continue
+                if not connecting:
+                    raise errors[0]
+                wait_until = min(deadline, next_attempt) if to_try else deadline
+                # Wake at least every 0.25s to notice the game shutting down.
+                wait = min(max(wait_until - now, 0), 0.25)
+                # Writable means the connect finished, either way: SO_ERROR
+                # says which. (On Windows, selectors folds failed connects in
+                # too.)
+                for key, _ in selector.select(wait):
+                    sock = key.fileobj
+                    selector.unregister(sock)
+                    connecting.remove(sock)
+                    result = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    if result == 0 and connected is None:
+                        connected = sock
+                    else:
+                        if result != 0:
+                            errors.append(OSError(result, os.strerror(result)))
+                        sock.close()
+        finally:
+            for sock in connecting:
+                sock.close()
+            selector.close()
+        connected.settimeout(timeout)
+        return connected
+
+    class _RacingConnectMixin:
+        """An HTTP(S) connection that connects with _create_connection()."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = Network._create_connection
+
+        def connect(self):
+            with Network._open_connections_lock:
+                Network._open_connections.add(self)
+            super().connect()
+
+    class _HTTPConnection(_RacingConnectMixin, http.client.HTTPConnection):
+        pass
+
+    class _HTTPSConnection(_RacingConnectMixin, http.client.HTTPSConnection):
+        pass
+
+    class _HTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Network._HTTPConnection, req)
+
+    class _HTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Network._HTTPSConnection, req, context=self._context)
+
+    @classmethod
+    def _getaddrinfo(cls, host, port, deadline):
+        """socket.getaddrinfo() for _create_connection().
+
+        _STATIC_HOSTS come first. With Setting.DNS_OVER_HTTPS on, other
+        names are looked up over HTTPS, falling back to the system resolver
+        if that fails, so turning it on never leaves the plugin manager
+        worse off than it was.
+        """
+        addresses = cls._STATIC_HOSTS.get(host)
+        if addresses is None and _setting(Setting.DNS_OVER_HTTPS):
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                addresses = cls._resolve_over_https(host, deadline)
+        if addresses:
+            # getaddrinfo() of a literal address only parses it.
+            return [addrinfo
+                    for address in addresses
+                    for addrinfo in socket.getaddrinfo(address, port, 0, socket.SOCK_STREAM)]
+        return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+
+    @classmethod
+    def _resolve_over_https(cls, host, deadline):
+        """`host`'s IPv4 and IPv6 addresses over DNS over HTTPS, or None.
+
+        Asks the _DOH_SERVERS in turn, starting with the one that last
+        answered, until one does or `deadline` (time.monotonic()) passes.
+        Answers are kept for as long as their TTL says.
+        """
+        with cls._doh_lock:
+            cached = cls._doh_cache.get(host)
+            if cached is not None and cached[1] > time.monotonic():
+                return cached[0]
+            if cls._doh_failed_until > time.monotonic():
+                return None
+            for server in sorted(cls._DOH_SERVERS, key=lambda server: server != cls._doh_server):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    # Out of time, not out of servers: start with this one
+                    # next time.
+                    cls._doh_server = server
+                    return None
+                try:
+                    addresses, ttl = cls._query_doh_server(
+                        server, host, min(cls.DOH_TIMEOUT, remaining))
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    # URLError and timeouts are OSErrors; ValueError is bad JSON.
+                    logger.warning("DNS over HTTPS lookup of %s with %s failed: %s",
+                                   host, server, e)
+                    continue
+                cls._doh_server = server
+                if not addresses:
+                    # An answer all the same (no such host, say): the next
+                    # server would say the same.
+                    return None
+                cls._doh_cache[host] = (addresses, time.monotonic() + max(ttl, 30))
+                return addresses
+            # Every server failed.
+            cls._doh_failed_until = time.monotonic() + cls.DOH_RETRY_AFTER
+            return None
+
+    @classmethod
+    def _query_doh_server(cls, server, host, timeout):
+        """Ask one DNS over HTTPS server for `host`'s A and AAAA records.
+
+        Returns the addresses and the shortest TTL among them; raises if
+        the server can't be reached or doesn't answer properly, unless the
+        A records are in by then (no IPv6 is better than nothing).
+        """
+        addresses = []
+        ttl = None
+        for record_type in (1, 28):  # A, AAAA
+            request = urllib.request.Request(
+                f"https://{server}{cls._DOH_SERVERS[server]}"
+                f"?name={urllib.parse.quote(host)}&type={record_type}",
+                # Cloudflare answers in JSON only when asked to.
+                headers={"Accept": "application/dns-json"},
+            )
+            try:
+                with cls._urlopen(request, timeout) as response:
+                    answer = json.loads(response.read())
+            except (OSError, ValueError, http.client.HTTPException):
+                if addresses:
+                    break
+                raise
+            # An answer can include CNAME records (type 5) on the way.
+            for record in answer.get("Answer", ()):
+                if record.get("type") == record_type:
+                    addresses.append(record["data"])
+                    record_ttl = record.get("TTL", 300)
+                    ttl = record_ttl if ttl is None else min(ttl, record_ttl)
+        return addresses, ttl
 
 
 def partial_format(string_template, **kwargs):
     for key, value in kwargs.items():
         string_template = string_template.replace("{" + key + "}", value)
     return string_template
-
-
-class DNSBlockWorkaround:
-    """
-    Some ISPs put a DNS block on domains that are needed for plugin manager to
-    work properly. This class stores methods to workaround such blocks by adding
-    dns.google as a fallback.
-
-    Such as Jio, a pretty popular ISP in India has a DNS block on
-    raw.githubusercontent.com (sigh..).
-
-    References:
-      * https://github.com/orgs/community/discussions/42655
-
-    Usage:
-    -----
-    >>> import urllib.request
-    >>> import socket
-    >>> import json
-    >>> DNSBlockWorkaround.apply()
-    >>> response = urllib.request.urlopen("https://dnsblockeddomain.com/path/to/resource/")
-    """
-
-    # Hostnames worth second-guessing the system resolver on. Keeping this
-    # explicit is what lets apply() patch a process-global function safely:
-    # every other name the game looks up takes a set membership test and is
-    # then handed straight to the original resolver.
-    _blockable_hosts = frozenset(("raw.githubusercontent.com",))
-
-    # Maps a hostname to the addresses to dial for it, or to None when the
-    # host resolves normally and needs no workaround at all. Only populated
-    # for hosts we've already checked, so the check happens once per session.
-    _resolution_cache = {}
-
-    _original_getaddrinfo = None
-
-    @classmethod
-    def apply(cls):
-        """Correct socket.getaddrinfo() instead of rebuilding the HTTP stack.
-
-        The block only ever corrupts one thing, the answer the resolver
-        hands back, so that is the only thing worth replacing. Fixing it
-        here leaves urllib, http.client and ssl completely stock:
-        socket.create_connection() still does its own address walking,
-        IPv6 handling and error aggregation, and TLS still verifies
-        against the hostname rather than whatever address we dialed.
-        """
-        if cls._original_getaddrinfo is not None:
-            # Already applied. Patching again would nest the wrapper.
-            return
-        cls._original_getaddrinfo = staticmethod(socket.getaddrinfo)
-        socket.getaddrinfo = cls._getaddrinfo
-
-    @classmethod
-    def _getaddrinfo(cls, host, port, family=0, type=0, proto=0, flags=0):
-        # Signature and argument names mirror socket.getaddrinfo(), which
-        # callers pass both positionally and by keyword.
-        if host in cls._blockable_hosts:
-            addresses = cls._addresses_to_dial(host)
-            if addresses is not None:
-                # Re-resolving each literal address is just parsing; it
-                # builds the 5-tuples callers expect without a lookup.
-                return [
-                    addrinfo
-                    for address in addresses
-                    for addrinfo in cls._original_getaddrinfo(
-                        address, port, family, type, proto, flags)
-                ]
-        return cls._original_getaddrinfo(host, port, family, type, proto, flags)
-
-    @classmethod
-    def _resolve_using_google_dns(cls, hostname):
-        response = urllib.request.urlopen(
-            f"https://dns.google/resolve?name={hostname}",
-            timeout=NETWORK_REQUEST_TIMEOUT,
-        )
-        response = response.read()
-        response = json.loads(response)
-        # Answers can include CNAME records (type 5) alongside the A (1) and
-        # AAAA (28) records; only the latter are dialable.
-        return [answer["data"] for answer in response.get("Answer", ())
-                if answer.get("type") in (1, 28)]
-
-    @classmethod
-    def _resolve_using_system_dns(cls, hostname):
-        resolved_host = socket.gethostbyname(hostname)
-        return resolved_host
-
-    @classmethod
-    def _addresses_to_dial(cls, hostname):
-        """Addresses to substitute for `hostname`, or None to leave it alone.
-
-        Returning None is the common case and means the system resolver's
-        answer stands. Note that both branches yield *every* usable address
-        rather than one: socket.create_connection() walks the list until
-        something answers, and raw.githubusercontent.com publishes four A
-        records whose edge nodes are not all reachable from every network,
-        so collapsing to a single address would fail a share of requests
-        outright.
-        """
-        if hostname in cls._resolution_cache:
-            return cls._resolution_cache[hostname]
-
-        try:
-            resolved_host_by_system_dns = cls._resolve_using_system_dns(hostname)
-        except socket.gaierror:
-            # A block that answers with NXDOMAIN rather than a bogus address.
-            addresses = cls._resolve_using_google_dns(hostname) or None
-        else:
-            if cls._is_blocked(hostname, resolved_host_by_system_dns):
-                addresses = cls._resolve_using_google_dns(hostname) or None
-            else:
-                addresses = None
-
-        cls._resolution_cache[hostname] = addresses
-        return addresses
-
-    @classmethod
-    def _is_blocked(cls, hostname, address):
-        is_blocked = False
-        if hostname == "raw.githubusercontent.com":
-            # Jio's DNS server may be blocking it.
-            is_blocked = address.startswith("49.44.")
-
-        return is_blocked
 
 
 class StartupTasks:
@@ -454,34 +745,30 @@ class StartupTasks:
             babase.app.config.get(CONFIG_KEY))
 
         plugin_manager_config = babase.app.config.setdefault(CONFIG_KEY, {})
-        plugin_manager_config.setdefault("Custom Sources", [])
-        installed_plugins = plugin_manager_config.setdefault("Installed Plugins", {})
-        plugin_manager_config.setdefault(UPDATE_FAILURES_CONFIG_KEY, 0)
+        plugin_manager_config.setdefault(ConfigKey.CUSTOM_SOURCES, [])
+        installed_plugins = plugin_manager_config.setdefault(ConfigKey.INSTALLED_PLUGINS, {})
+        plugin_manager_config.setdefault(ConfigKey.FAILED_UPDATE_ATTEMPTS, 0)
         for plugin_name in tuple(installed_plugins.keys()):
             plugin = PluginLocal(plugin_name)
             if not plugin.is_installed:
                 del installed_plugins[plugin_name]
 
-        # This order is the options will show up in Settings window.
-        current_settings = {
-            "Auto Update Plugin Manager": True,
-            "Auto Update Plugins": True,
-            "Auto Enable Plugins After Installation": True,
-            "Notify New Plugins": True
-        }
-        settings = plugin_manager_config.setdefault("Settings", {})
+        # Ordered as Setting is, which is the order the Settings window
+        # shows them in.
+        current_settings = {setting: setting.default for setting in Setting}
+        settings = plugin_manager_config.setdefault(ConfigKey.SETTINGS, {})
 
         for setting, value in settings.items():
             if setting in current_settings:
                 current_settings[setting] = value
 
-        plugin_manager_config["Settings"] = current_settings
+        plugin_manager_config[ConfigKey.SETTINGS] = current_settings
 
         if plugin_manager_config != existing_plugin_manager_config:
             babase.app.config.commit()
 
     async def update_plugin_manager(self):
-        if not _plugman_config()["Settings"]["Auto Update Plugin Manager"]:
+        if not _plugman_config()[ConfigKey.SETTINGS][Setting.AUTO_UPDATE_PLUGIN_MANAGER]:
             return
         # A failure to reach the index (offline, say) raises out of here
         # and isn't counted; only failures once an update is known to
@@ -503,7 +790,7 @@ class StartupTasks:
             bui.getsound('shieldUp').play()
 
     async def update_plugins(self):
-        if not _plugman_config()["Settings"]["Auto Update Plugins"]:
+        if not _plugman_config()[ConfigKey.SETTINGS][Setting.AUTO_UPDATE_PLUGINS]:
             return
         await self.plugin_manager.setup_index()
         all_plugins = await self.plugin_manager.categories["All"].get_plugins()
@@ -526,15 +813,15 @@ class StartupTasks:
             return True
 
     async def notify_new_plugins(self):
-        if not _plugman_config()["Settings"]["Notify New Plugins"]:
+        if not _plugman_config()[ConfigKey.SETTINGS][Setting.NOTIFY_NEW_PLUGINS]:
             return
         show_max_names = 2
         await self.plugin_manager.setup_index()
         new_num_of_plugins = len(await self.plugin_manager.categories["All"].get_plugins())
         try:
-            existing_num_of_plugins = _plugman_config()["Existing Number of Plugins"]
+            existing_num_of_plugins = _plugman_config()[ConfigKey.EXISTING_NUMBER_OF_PLUGINS]
         except KeyError:
-            _plugman_config()["Existing Number of Plugins"] = new_num_of_plugins
+            _plugman_config()[ConfigKey.EXISTING_NUMBER_OF_PLUGINS] = new_num_of_plugins
             babase.app.config.commit()
             return
 
@@ -565,7 +852,7 @@ class StartupTasks:
                 bui.screenmessage(notification_text, color=(0, 1, 0))
 
         if existing_num_of_plugins != new_num_of_plugins:
-            _plugman_config()["Existing Number of Plugins"] = new_num_of_plugins
+            _plugman_config()[ConfigKey.EXISTING_NUMBER_OF_PLUGINS] = new_num_of_plugins
             babase.app.config.commit()
 
     async def execute(self):
@@ -607,7 +894,7 @@ class Category:
                 self.meta_url.format(content_type="raw", tag=self.tag),
                 headers=self.request_headers,
             )
-            content = await async_send_network_request(request)
+            content = await Network.send(request)
             self._metadata = json.loads(content)
             self.set_category_global_cache("metadata", self._metadata)
         return self
@@ -680,7 +967,7 @@ class Category:
         await self.get_plugins()
 
     def save(self):
-        _plugman_config()["Custom Sources"].append(self.meta_url)
+        _plugman_config()[ConfigKey.CUSTOM_SOURCES].append(self.meta_url)
         babase.app.config.commit()
 
 
@@ -711,11 +998,11 @@ class PluginLocal:
 
     @property
     def is_installed_via_plugin_manager(self):
-        return self.name in _plugman_config()["Installed Plugins"]
+        return self.name in _plugman_config()[ConfigKey.INSTALLED_PLUGINS]
 
     def initialize(self):
-        if self.name not in _plugman_config()["Installed Plugins"]:
-            _plugman_config()["Installed Plugins"][self.name] = {}
+        if self.name not in _plugman_config()[ConfigKey.INSTALLED_PLUGINS]:
+            _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name] = {}
         return self
 
     async def uninstall(self):
@@ -726,7 +1013,7 @@ class PluginLocal:
         except FileNotFoundError:
             pass
         try:
-            del _plugman_config()["Installed Plugins"][self.name]
+            del _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name]
         except KeyError:
             pass
         else:
@@ -735,7 +1022,7 @@ class PluginLocal:
     @property
     def version(self):
         try:
-            version = _plugman_config()["Installed Plugins"][self.name]["version"]
+            version = _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name][ConfigKey.VERSION]
         except KeyError:
             version = None
         return version
@@ -859,12 +1146,12 @@ class PluginLocal:
         self.save()
 
     def set_version(self, version):
-        _plugman_config()["Installed Plugins"][self.name]["version"] = version
+        _plugman_config()[ConfigKey.INSTALLED_PLUGINS][self.name][ConfigKey.VERSION] = version
         return self
 
     async def set_content_from_network_response(self, request, md5sum=None, retries=3):
         if not self._content:
-            self._content = await async_stream_network_response_to_file(
+            self._content = await Network.download(
                 request,
                 self.install_path,
                 md5sum=md5sum,
@@ -933,8 +1220,7 @@ class PluginVersion:
         else:
             if not suppress_screenmessage:
                 bui.screenmessage(f"{self.plugin.name} installed", color=(0, 1, 0))
-            check = _plugman_config()["Settings"]
-            if check["Auto Enable Plugins After Installation"]:
+            if _plugman_config()[ConfigKey.SETTINGS][Setting.AUTO_ENABLE_PLUGINS]:
                 await local_plugin.enable()
             return True
 
@@ -1120,7 +1406,7 @@ class PluginManager:
                 ),
                 headers=self.request_headers,
             )
-            content = await async_send_network_request(request)
+            content = await Network.send(request)
             index = json.loads(content)
             self.set_index_global_cache(index)
             self._index = index
@@ -1150,7 +1436,7 @@ class PluginManager:
                 tag=CURRENT_TAG
             ),
                 headers=self.request_headers)
-            content = await async_send_network_request(request)
+            content = await Network.send(request)
             self._changelog = content.decode()
             self.set_changelog_source_global_cache(self._changelog)
         return self._changelog
@@ -1205,7 +1491,7 @@ class PluginManager:
             category = Category(meta_url)
             request = category.fetch_metadata()
             requests.append(request)
-        for source in _plugman_config()["Custom Sources"]:
+        for source in _plugman_config()[ConfigKey.CUSTOM_SOURCES]:
             source_splits = source.split("@", maxsplit=1)
             if len(source_splits) == 1:
                 # Fallack to `main` if `@branchname` isn't specified in an external source URI.
@@ -1291,7 +1577,7 @@ class PluginManager:
             tag=commit_sha,
         )
         try:
-            content = await async_send_network_request(download_url)
+            content = await Network.send(download_url)
             if hashlib.md5(content).hexdigest() != to_version_info["md5sum"]:
                 raise MD5CheckSumFailed("MD5 checksum failed during plugin manager update.")
         except (MD5CheckSumFailed, urllib.error.URLError):
@@ -1319,7 +1605,7 @@ class PluginManager:
 
     @staticmethod
     def _record_update_failure(to_version):
-        failures = _plugman_config()[UPDATE_FAILURES_CONFIG_KEY] + 1
+        failures = _plugman_config()[ConfigKey.FAILED_UPDATE_ATTEMPTS] + 1
         _set_update_failures(failures)
         # Once, rather than every launch from here on; a successful update
         # (or catching up some other way) resets the count.
@@ -2535,7 +2821,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             plugin.delete()
 
         color = (1, 1, 1)
-        for custom_source in _plugman_config()["Custom Sources"]:
+        for custom_source in _plugman_config()[ConfigKey.CUSTOM_SOURCES]:
             bui.textwidget(
                 parent=self._columnwidget,
                 selectable=True,
@@ -2572,11 +2858,11 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
             bui.screenmessage(str(e), color=(1, 0, 0))
             bui.getsound('error').play()
             return
-        if source in _plugman_config()["Custom Sources"]:
+        if source in _plugman_config()[ConfigKey.CUSTOM_SOURCES]:
             bui.screenmessage("Plugin source already exists")
             bui.getsound('error').play()
             return
-        _plugman_config()["Custom Sources"].append(source)
+        _plugman_config()[ConfigKey.CUSTOM_SOURCES].append(source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source added; Refresh plugin list to see changes",
                           color=(0, 1, 0))
@@ -2586,7 +2872,7 @@ class PluginCustomSourcesWindow(popup.PopupWindow):
     def delete_selected_source(self):
         if self.selected_source is None:
             return
-        _plugman_config()["Custom Sources"].remove(self.selected_source)
+        _plugman_config()[ConfigKey.CUSTOM_SOURCES].remove(self.selected_source)
         babase.app.config.commit()
         bui.screenmessage("Plugin source deleted; Refresh plugin list to see changes",
                           color=(0.9, 1, 0))
@@ -2779,9 +3065,10 @@ class PluginManagerWindow(bui.MainWindow):
         if origin_widget:
             transition = "in_scale"
 
+        content_size = (self._width, self._height + top_extra)
         super().__init__(
             root_widget=bui.containerwidget(
-                size=(self._width, self._height + top_extra),
+                size=_main_window_size(content_size),
                 toolbar_visibility="menu_minimal",
                 scale=_by_scale(1.9, 1.5, 1.0),
                 stack_offset=(0, -25) if _uiscale() is babase.UIScale.SMALL else (0, 0)
@@ -2789,6 +3076,8 @@ class PluginManagerWindow(bui.MainWindow):
             transition=transition,
             origin_widget=origin_widget,
         )
+        # What the rest of the window draws into.
+        self._content = _centered_content(self._root_widget, content_size)
 
         back_pos_x = 5 + _by_scale(37, 27, 68)
         back_pos_y = self._height - _by_scale(95, 65, 50)
@@ -2800,7 +3089,7 @@ class PluginManagerWindow(bui.MainWindow):
             )
         else:
             self._back_button = back_button = bui.buttonwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(back_pos_x, back_pos_y),
                 size=(60, 60),
                 scale=0.8,
@@ -2813,7 +3102,7 @@ class PluginManagerWindow(bui.MainWindow):
 
         title_pos = self._height - _by_scale(83, 50, 50)
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(-10, title_pos),
             size=(self._width, 25),
             text="Community Plugin Manager",
@@ -2827,7 +3116,7 @@ class PluginManagerWindow(bui.MainWindow):
         loading_pos_y = self._height - _by_scale(275, 235, 270)
 
         self._plugin_manager_status_text = bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(-5, loading_pos_y),
             size=(self._width, 25),
             text="",
@@ -2838,7 +3127,7 @@ class PluginManagerWindow(bui.MainWindow):
             maxwidth=400,
         )
         self._loading_spinner = bui.spinnerwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(self._width * 0.5, loading_pos_y),
             style='bomb',
             size=48,
@@ -2847,13 +3136,7 @@ class PluginManagerWindow(bui.MainWindow):
     @override
     def get_main_window_state(self) -> bui.MainWindowState:
         # Support recreating our window for back/refresh purposes.
-        # Close all open popups if ui changes.
-        # check pr #390 for more info.
-        for pup in open_popups:
-            try:
-                bui.containerwidget(edit=pup._root_widget, transition='out_scale')
-            except:
-                pass
+        _close_open_popups()
         cls = type(self)
         return bui.BasicMainWindowState(
             create_call=lambda transition, origin_widget: cls(
@@ -2914,7 +3197,7 @@ class PluginManagerWindow(bui.MainWindow):
         scroll_pos_x = _by_scale(70, 50, 70)
         scroll_pos_y = _by_scale(100, 35, 40)
         self._scrollwidget = sw = bui.scrollwidget(
-            parent=self._root_widget,
+            parent=self._content,
             size=(scroll_size_x, scroll_size_y),
             position=(scroll_pos_x, scroll_pos_y)
         )
@@ -2943,7 +3226,7 @@ class PluginManagerWindow(bui.MainWindow):
 
         if self.filter_button is None:
             self.filter_button = b = bui.buttonwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(pos_x, pos_y),
                 size=(187, 30),
                 label=label,
@@ -2977,7 +3260,7 @@ class PluginManagerWindow(bui.MainWindow):
         filter_txt_pos_x = _by_scale(60, 40, 50)
         filter_txt_pos_y = search_bar_pos_y + _by_scale(3, 4, 8)
 
-        bui.textwidget(parent=self._root_widget,
+        bui.textwidget(parent=self._content,
                        text="Filter",
                        position=(filter_txt_pos_x, filter_txt_pos_y),
                        selectable=False,
@@ -2989,7 +3272,7 @@ class PluginManagerWindow(bui.MainWindow):
         filter_txt = babase.Lstr(resource='filterText')
         search_bar_maxwidth = search_bar_size_x - _by_scale(95, 77, 85)
         self._filter_widget = bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             text="",
             size=(search_bar_size_x, search_bar_size_y),
             position=(search_bar_pos_x, search_bar_pos_y),
@@ -3012,7 +3295,7 @@ class PluginManagerWindow(bui.MainWindow):
             if not self._filter_widget:
                 # Search filter widget got destroyed. No point checking for filter text anymore.
                 return
-            filter_text = bui.textwidget(parent=self._root_widget, query=self._filter_widget)
+            filter_text = bui.textwidget(parent=self._content, query=self._filter_widget)
             if self.selected_category is None:
                 continue
             try:
@@ -3024,7 +3307,7 @@ class PluginManagerWindow(bui.MainWindow):
         settings_pos_x = _by_scale(610, 500, 510)
         settings_pos_y = _by_scale(130, 60, 70)
         controller_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(settings_pos_x, settings_pos_y),
             size=(30, 30),
             button_type="square",
@@ -3034,14 +3317,13 @@ class PluginManagerWindow(bui.MainWindow):
         )
         bui.buttonwidget(
             controller_button,
-            on_activate_call=babase.CallPartial(
-                PluginManagerSettingsWindow,
-                self.plugin_manager,
-                controller_button
+            on_activate_call=lambda: self.main_window_replace(
+                lambda: PluginManagerSettingsWindow(
+                    self.plugin_manager, origin_widget=controller_button)
             )
         )
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(settings_pos_x, settings_pos_y),
             size=(30, 30),
             color=(0.8, 0.95, 1),
@@ -3054,7 +3336,7 @@ class PluginManagerWindow(bui.MainWindow):
         refresh_pos_y = _by_scale(180, 108, 120)
 
         controller_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(refresh_pos_x, refresh_pos_y),
             size=(30, 30),
             button_type="square",
@@ -3072,7 +3354,7 @@ class PluginManagerWindow(bui.MainWindow):
             right_widget=controller_button
         )
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(refresh_pos_x, refresh_pos_y),
             size=(30, 30),
             color=(0.8, 0.95, 1),
@@ -3303,23 +3585,91 @@ class PluginManagerWindow(bui.MainWindow):
         return plugins
 
 
-class PluginManagerSettingsWindow(popup.PopupWindow):
-    def __init__(self, plugin_manager, origin_widget):
-        self._plugin_manager = plugin_manager
-        self.scale_origin = origin_widget.get_screen_space_center()
-        self.settings = _plugman_config()["Settings"].copy()
-        self._update_button = None
-        loop.create_task(self.draw_ui())
+class PluginManagerSettingsWindow(bui.MainWindow):
+    """The plugin manager's settings, opened from its main window.
 
-    async def draw_ui(self):
-        b_text_color = (0.8, 0.8, 0.85)
+    Toggles take effect when saved; leaving any other way (the back
+    button, or escape) discards them.
+    """
+
+    # A band above the button row for the title, so the centred Custom
+    # Sources button doesn't sit on it. Everything else is laid out from
+    # the height without it and keeps its distance from the bottom.
+    TITLE_BAND = 30
+
+    def __init__(
+        self,
+        plugin_manager,
+        transition: str | None = "in_right",
+        origin_widget: bui.Widget | None = None,
+    ):
+        self._plugin_manager = plugin_manager
+        self.settings = _plugman_config()[ConfigKey.SETTINGS].copy()
+        self._update_button = None
+
         s = _by_scale(1.25, 1.27, 1.3)
+        text_scale = 0.7 * s
+        settings_row = 34 * text_scale
+        # The layout below was made for four settings. Each one past that
+        # makes the window a row taller, the space going between the
+        # checkboxes and the section under them, so both keep their place.
+        extra_rows = max(0, len(self.settings) - 4) * settings_row
         width = 380 * s
-        height = 150 + 150 * s
-        # A band above the button row for the title, so the centred Custom
-        # Sources button doesn't sit on it. Everything else is laid out from
-        # `height` as before and keeps its distance from the bottom.
-        title_band = 30
+        height = 150 + 150 * s + extra_rows
+        title_y = (height - extra_rows) * 0.9 + extra_rows + self.TITLE_BAND
+
+        content_size = (width, height + self.TITLE_BAND)
+        if origin_widget:
+            transition = "in_scale"
+        super().__init__(
+            root_widget=bui.containerwidget(
+                size=_main_window_size(content_size),
+                toolbar_visibility="menu_minimal",
+                scale=_by_scale(1.7, 1.5, 1.0),
+            ),
+            transition=transition,
+            origin_widget=origin_widget,
+        )
+        # What draw_ui() and the back button draw into.
+        self._content = _centered_content(self._root_widget, content_size)
+
+        # As in PluginManagerWindow: at small scale the toolbar has the back
+        # button.
+        if _uiscale() is bui.UIScale.SMALL:
+            bui.containerwidget(edit=self._root_widget, on_cancel_call=self.main_window_back)
+        else:
+            back_button = bui.buttonwidget(
+                parent=self._content,
+                # Level with the title, clear of the window's rounded
+                # corner and of the ChangeLog button below.
+                position=(25, title_y - 26),
+                size=(60, 60),
+                scale=0.8,
+                label=_charstr(babase.SpecialChar.BACK),
+                button_type='backSmall',
+                on_activate_call=self.main_window_back,
+            )
+            bui.containerwidget(edit=self._root_widget, cancel_button=back_button)
+
+        loop.create_task(self.draw_ui(
+            s=s, width=width, height=height, extra_rows=extra_rows, title_y=title_y))
+
+    @override
+    def get_main_window_state(self) -> bui.MainWindowState:
+        # Support recreating our window for back/refresh purposes.
+        _close_open_popups()
+        cls = type(self)
+        plugin_manager = self._plugin_manager
+        return bui.BasicMainWindowState(
+            create_call=lambda transition, origin_widget: cls(
+                plugin_manager, transition=transition, origin_widget=origin_widget
+            )
+        )
+
+    async def draw_ui(self, s, width, height, extra_rows, title_y):
+        text_scale = 0.7 * s
+        settings_row = 34 * text_scale
+        b_text_color = (0.8, 0.8, 0.85)
         color = (0.9, 0.9, 0.9)
 
         # Subtracting the default bluish-purple color from the texture, so it's as close
@@ -3327,23 +3677,12 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         discord_fg_color = (10 - 0.32, 10 - 0.39, 10 - 0.96)
         discord_bg_color = (0.525, 0.595, 1.458)
         github_bg_color = (0.23, 0.23, 0.23)
-        text_scale = 0.7 * s
-        transition = 'in_scale'
         button_size = (32 * s, 32 * s)
-        # index = await self._plugin_manager.get_index()
-        self._root_widget = bui.containerwidget(
-            size=(width, height + title_band),
-            on_outside_click_call=self._ok,
-            transition=transition,
-            scale=_by_scale(2.1, 1.5, 1.0),
-            scale_origin_stack_offset=self.scale_origin
-        )
-        _add_popup(self)
-        pos = height * 0.9
+        pos = title_y - self.TITLE_BAND
         setting_title = "Settings"
         bui.textwidget(
-            parent=self._root_widget,
-            position=(width * 0.49, pos + title_band),
+            parent=self._content,
+            position=(width * 0.49, title_y),
             size=(0, 0),
             h_align='center',
             v_align='center',
@@ -3355,7 +3694,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
 
         pos -= 20
         self._changelog_button = b = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.2) - button_size[0] / 2 - 5, pos),
             size=(80, 30),
             textcolor=b_text_color,
@@ -3364,7 +3703,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         )
         bui.buttonwidget(b, on_activate_call=lambda: ChangelogWindow(b))
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.2) - button_size[0] / 2, pos),
             size=(70, 30),
             scale=0.6,
@@ -3380,7 +3719,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         # it's wrapped onto two lines at 0.5 (~45 x 32). The button is 6
         # taller than ChangeLog to fit them and stays centred on the same row.
         self._sources_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.5) - 45, pos - 3),
             size=(90, 36),
             textcolor=b_text_color,
@@ -3389,7 +3728,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             on_activate_call=lambda: PluginCustomSourcesWindow(self._sources_button)
         )
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.5) - 40, pos - 3),
             size=(80, 36),
             scale=0.5,
@@ -3401,7 +3740,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             draw_controller=self._sources_button,
         )
         self._save_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=((width * 0.82) - button_size[0] / 2, pos),
             size=(73, 35),
             on_activate_call=self.save_settings_button,
@@ -3417,7 +3756,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         self.checkboxes = []
         for setting, value in self.settings.items():
             chk = bui.checkboxwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(width * 0.1, pos),
                 size=(170, 30),
                 text=setting,
@@ -3428,7 +3767,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                 scale=text_scale * 0.8
             )
             self.checkboxes.append(chk)
-            pos -= 34 * text_scale
+            pos -= settings_row
         bui.widget(
             self.checkboxes[0],
             up_widget=self._changelog_button
@@ -3443,9 +3782,9 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         )
         self._update_top_row_navigation()
 
-        pos = height - 200
+        pos = height - extra_rows - 200
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(width * 0.49, pos-5),
             size=(0, 0),
             h_align='center',
@@ -3461,9 +3800,12 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             plugin_manager_update_available = await self._plugin_manager.get_update_details()
         except urllib.error.URLError:
             plugin_manager_update_available = False
+        if not self._root_widget.exists():
+            # The player left during the update check.
+            return
         discord_width = (width * 0.20) if plugin_manager_update_available else (width * 0.31)
         self.discord_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(discord_width - button_size[0] / 2, pos),
             size=button_size,
             on_activate_call=lambda: bui.open_url(DISCORD_URL),
@@ -3480,7 +3822,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         )
 
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(discord_width+0.5 - button_size[0] / 2, pos),
             size=button_size,
             texture=bui.gettexture("discordLogo"),
@@ -3490,7 +3832,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
 
         github_width = (width * 0.49) if plugin_manager_update_available else (width * 0.65)
         self.github_button = bui.buttonwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(github_width - button_size[0] / 2, pos),
             size=button_size,
             on_activate_call=lambda: bui.open_url(REPOSITORY_URL),
@@ -3504,7 +3846,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         )
 
         bui.imagewidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(github_width + 0.5 - button_size[0] / 2, pos),
             size=button_size,
             texture=bui.gettexture("githubLogo"),
@@ -3512,18 +3854,12 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             draw_controller=self.github_button
         )
 
-        bui.containerwidget(edit=self._root_widget, on_cancel_call=self._ok)
-
-        try:
-            plugin_manager_update_available = await self._plugin_manager.get_update_details()
-        except urllib.error.URLError:
-            plugin_manager_update_available = False
         if plugin_manager_update_available:
             text_color = (0.75, 0.2, 0.2)
             button_size = (95 * s, 32 * s)
             update_button_label = f'Update to v{plugin_manager_update_available[0]}'
             self._update_button = bui.buttonwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=((width * 0.77) - button_size[0] / 2, pos),
                 size=button_size,
                 on_activate_call=lambda: loop.create_task(
@@ -3542,7 +3878,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                 left_widget=self._update_button
             )
             self._restart_to_reload_changes_text = bui.textwidget(
-                parent=self._root_widget,
+                parent=self._content,
                 position=(width * 0.79, pos + 20),
                 size=(0, 0),
                 h_align='center',
@@ -3556,7 +3892,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             text_color = (0, 0.8, 0)
         pos -= 25
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(width * 0.49, pos),
             size=(0, 0),
             h_align='center',
@@ -3568,7 +3904,7 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
         )
         pos -= 25
         bui.textwidget(
-            parent=self._root_widget,
+            parent=self._content,
             position=(width * 0.49, pos),
             size=(0, 0),
             h_align='center',
@@ -3579,11 +3915,9 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
             maxwidth=width * 0.95
         )
 
-        pos = height * 0.1
-
     def toggle_setting(self, setting, set_value):
         self.settings[setting] = set_value
-        check = self.settings == _plugman_config()["Settings"]
+        check = self.settings == _plugman_config()[ConfigKey.SETTINGS]
         bui.buttonwidget(
             edit=self._save_button,
             scale=0 if check else 1,
@@ -3616,10 +3950,10 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                        right_widget=self._changelog_button)
 
     def save_settings_button(self):
-        _plugman_config()["Settings"] = self.settings.copy()
+        _plugman_config()[ConfigKey.SETTINGS] = self.settings.copy()
         babase.app.config.commit()
-        self._ok()
         bui.getsound('gunCocking').play()
+        self.main_window_back()
 
     async def update(self, to_version=None, commit_sha=None):
         try:
@@ -3636,11 +3970,6 @@ class PluginManagerSettingsWindow(popup.PopupWindow):
                 text='Update Applied!\nRestart game to reload changes.'
             )
             self._update_button.delete()
-
-    def _ok(self) -> None:
-        bui.getsound('swish').play()
-        _remove_popup(self)
-        bui.containerwidget(edit=self._root_widget, transition='out_scale')
 
 
 _PLUGMAN_ACTION = "plugin_manager"
@@ -3977,41 +4306,19 @@ class EntryPoint(babase.Plugin):
     def on_app_running(self) -> None:
         """Called when the app is being launched."""
         # Self-update first, so nothing optional below can keep the
-        # plugin manager from fetching a release that fixes it. The DNS
-        # workaround is plain Python and has to be in place before the
-        # first request.
-        DNSBlockWorkaround.apply()
+        # plugin manager from fetching a release that fixes it.
         loop.create_task(StartupTasks().execute())
 
         # Then the optional pieces, each on its own so one breaking (an
         # engine change, say) costs only that piece.
         try:
-            babase.app.add_shutdown_task(self._shutdown_network_pool())
+            babase.app.add_shutdown_task(Network.shutdown())
         except Exception:
-            logger.exception("Failed to register the network pool shutdown.")
+            logger.exception("Failed to register the network shutdown.")
         try:
             self._install_settings_patches()
         except Exception:
             logger.exception("Failed to patch the settings window.")
-
-    @staticmethod
-    async def _shutdown_network_pool() -> None:
-        """Drain _network_pool's workers so none outlive app shutdown.
-
-        ThreadPoolExecutor.shutdown(wait=True) blocks, so it's run on a
-        throwaway thread and awaited from here rather than blocking the
-        event loop (other shutdown tasks run concurrently with this one).
-        In-flight requests are bounded by NETWORK_REQUEST_TIMEOUT, so this
-        settles quickly.
-        """
-        done = asyncio.Event()
-
-        def _join() -> None:
-            _network_pool.shutdown(wait=True, cancel_futures=True)
-            loop.call_soon_threadsafe(done.set)
-
-        threading.Thread(target=_join, daemon=True).start()
-        await done.wait()
 
     @staticmethod
     def _install_settings_patches():
