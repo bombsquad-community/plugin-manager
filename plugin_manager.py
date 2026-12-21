@@ -51,6 +51,10 @@ try:
     import bacommon.docui.v2 as dui2
     from bacommon.docui.routes import PressSound
     from bacommon.langstr import LangStrSpecValue
+    # Holds the store icon our settings button shows. Every 1.8 build has
+    # it, but from 1.8.11 (build 23106) nothing imports it for us, so it
+    # can't be read off bauiv1 as an attribute.
+    from bauiv1 import _classicassets
 
     # Private engine names, read here so a rename lands in the except
     # below rather than failing the whole import. The row width is the
@@ -3995,9 +3999,6 @@ if settingsdocui is not None:
             # match, then swap in our icon, label and action.
             template = row.buttons[-1]
             icon, label = template.decorations
-            # Imported here, not read off bauiv1: from 1.8.11 (build 23106)
-            # nothing imports this module for us, so the attribute is missing.
-            from bauiv1 import _classicassets
             row.buttons.append(
                 replace(
                     template,
