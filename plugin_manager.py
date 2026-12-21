@@ -75,7 +75,7 @@ except (ImportError, AttributeError):
 # meant for engine bugs. On older builds it's just a named logger.
 logger = logging.getLogger("ba.user.pluginmanager")
 
-PLUGIN_MANAGER_VERSION = "1.2.5"
+PLUGIN_MANAGER_VERSION = "1.2.6"
 
 # Oldest BombSquad build (babase.app.env.engine_build_number) this release
 # runs on. CI copies it into this version's index.json entry, and plugin
@@ -3995,6 +3995,9 @@ if settingsdocui is not None:
             # match, then swap in our icon, label and action.
             template = row.buttons[-1]
             icon, label = template.decorations
+            # Imported here, not read off bauiv1: from 1.8.11 (build 23106)
+            # nothing imports this module for us, so the attribute is missing.
+            from bauiv1 import _classicassets
             row.buttons.append(
                 replace(
                     template,
@@ -4002,7 +4005,7 @@ if settingsdocui is not None:
                     selected=False,
                     action=dui2.Local(immediate_local_action=_PLUGMAN_ACTION),
                     decorations=[
-                        replace(icon, texture=bui._classicassets.textures.store_icon),
+                        replace(icon, texture=_classicassets.textures.store_icon),
                         replace(label, text=LangStrSpecValue.literal("Plugin Manager")),
                     ],
                 )
