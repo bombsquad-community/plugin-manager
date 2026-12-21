@@ -51,6 +51,10 @@ try:
     import bacommon.docui.v2 as dui2
     from bacommon.docui.routes import PressSound
     from bacommon.langstr import LangStrSpecValue
+    # Holds the store icon our settings button shows. Every 1.8 build has
+    # it, but from 1.8.11 (build 23106) nothing imports it for us, so it
+    # can't be read off bauiv1 as an attribute.
+    from bauiv1 import _classicassets
 
     # Private engine names, read here so a rename lands in the except
     # below rather than failing the whole import. The row width is the
@@ -75,7 +79,7 @@ except (ImportError, AttributeError):
 # meant for engine bugs. On older builds it's just a named logger.
 logger = logging.getLogger("ba.user.pluginmanager")
 
-PLUGIN_MANAGER_VERSION = "1.2.5"
+PLUGIN_MANAGER_VERSION = "1.2.6"
 
 # Oldest BombSquad build (babase.app.env.engine_build_number) this release
 # runs on. CI copies it into this version's index.json entry, and plugin
@@ -4002,7 +4006,7 @@ if settingsdocui is not None:
                     selected=False,
                     action=dui2.Local(immediate_local_action=_PLUGMAN_ACTION),
                     decorations=[
-                        replace(icon, texture=bui._classicassets.textures.store_icon),
+                        replace(icon, texture=_classicassets.textures.store_icon),
                         replace(label, text=LangStrSpecValue.literal("Plugin Manager")),
                     ],
                 )

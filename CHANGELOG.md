@@ -2,6 +2,11 @@
 
 <!-- line length=80 columns -->
 
+### 1.2.6 (21-12-2026)
+
+- Fixed the plugin manager's button in the game's settings failing to
+  load on BombSquad 1.8.11 and newer
+
 ### 1.2.5 (16-12-2026)
 
 - Fixed the plugin list taking minutes to load, or not loading at all,
