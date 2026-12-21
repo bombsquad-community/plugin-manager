@@ -1,7 +1,13 @@
 {
   "plugin_manager_url": "https://github.com/bombsquad-community/plugin-manager/{content_type}/{tag}/plugin_manager.py",
   "versions": {
-    "1.2.6": null,
+    "1.2.6": {
+      "api_version": 9,
+      "min_engine_build": 0,
+      "commit_sha": "9c3ce269",
+      "released_on": "21-12-2026",
+      "md5sum": "b3e4c95935bda34baf39f4fe7b04a2c9"
+    },
     "1.2.5": {
       "api_version": 9,
       "min_engine_build": 0,
