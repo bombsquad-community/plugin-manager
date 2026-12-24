@@ -1,17 +1,116 @@
 # ba_meta require api 9
 
-from bascenev1._playlist import filter_playlist  # , PlaylistType
-from random import choice  # , randint, randrange
-from bascenev1 import (
-    get_filtered_map_name,
-    get_map_class,
-    get_map_display_string,
+### Started: 12 Mar 2026 at night from scratch
+## v1.0.0
+# - Learning workflow
+# - configuring packages
+# - PlaylistEditWindow UI Polishing (I HATE UI POLISHING)
+
+### Continued: 13 Mar 2026
+# - PlaylistEditGameWindow UI Polishing (AAAA.. oh, found a bug)
+# - Implemented GameEdit configs reset and restore
+# - Implemented GameEdit map quick navigation buttons
+# - Lazy TypedDict PlaylistType
+
+### Continued: 17 Mar 2026
+# - PlaylistEditController logics overwrite
+# - Implemented PlaylistEdit duplicate game
+# - Refactor filter_playlist
+# - Implemented logics to show invalid games/maps in PlaylistEdit
+# - Refine GameEdit reset and restore
+
+### Continued: 7 June 2026
+## v1.1.0
+# - Fixed map select not recorded on MapSelect
+# - Added batch game adding within supported maps
+
+### Continued: 24 Dec 2026, Cursor Agent AI Assisted
+## v2.0.0
+# - Migrated to BombSquad 1.8.11 (tested on) / api 9 UI APIs
+#   (SpecialChar.value, on_submit_call, map get_preview_texture)
+# - Added Edit Raw Settings button under Toggle Solo Mode
+# - Added FluffyPlaylistRawEditWindow (form + JSON) for raw entry type/settings
+# - Polishing FluffyPlaylistRawEditWindow UI manually
+# - Added Copy/Paste Game (module clipboard obj): supports_session_type check
+#   and strip/fill settings via get_available_settings for target session
+# - Paste blind-fallback per ImportError / AttributeError / TypeError
+#   (yellow warning + direct user to Edit Raw / install mod)
+
+plugman = dict(
+    plugin_name="fluffyplaylisteditor",
+    description="A simple not-so advanced Playlist Editor",
+    external_url="https://discord.com/channels/1001896771347304639/1483463979450896445",
+    authors=[
+        {"name": "FluffyPal", "email": "", "discord": "fluffypal"}
+    ],
+    version="2.0.0",
 )
-from typing import Callable, Sequence, Literal, TypedDict, Any, cast
-from bauiv1lib.confirm import ConfirmWindow
+
+import json
+import logging
+from copy import deepcopy
+from random import choice #, randint, randrange
+
+
+import bauiv1 as bui
+import bascenev1 as bs
+
+import babase
+from babase import app, Plugin
+
+
+#======= PLAYLIST PARENT =======#
+from bascenev1._playlist import filter_playlist #, PlaylistType
+from bauiv1lib.playlist import PlaylistTypeVars
+
+#======= PLAYLIST BORWSER =======#
+# Main Playlist Browser Window For Starting The Playlist
+# Then goes to PlaylistCustomizeBrowserWindow if pressing "customize..."
+#from bauiv1lib.playlist.browser import PlaylistBrowserWindow
+
+#import bauiv1lib.playlist.customizebrowser
+#from bauiv1lib.playlist.customizebrowser import PlaylistCustomizeBrowserWindow
+
+#======= PLAYLIST ADDING/EDITING =======#
+## Main packages to modify
+#- Game edit window
+import bauiv1lib.playlist.edit
+from bauiv1lib.playlist.edit import PlaylistEditWindow
+
+#from bauiv1lib.playlist.addgame import PlaylistAddGameWindow
+
+#- Playlist games edit window
+import bauiv1lib.playlist.editgame
+from bauiv1lib.playlist.editgame import PlaylistEditGameWindow
+from bauiv1lib import _classiccatalogassets
+
+# Window for adding registered games to the playlist and then goes to PlaylistEditController for editing
+# The UI that shows games GameActivities names on the left and desc on the right
+# And "Get More Games..." on the bottom
+# After selecting the game, we goes to PlaylistEditGameWindow for configuring the game Settings and Map
+import bauiv1lib.playlist.editcontroller
+from bauiv1lib.playlist.editcontroller import PlaylistEditController
+
+#- Game map select window
+#import bauiv1lib.playlist.mapselect
+#from bauiv1lib.playlist.mapselect import PlaylistMapSelectWindow
+
+
+#======= PLAYLIST PLAYING =======#
+# This is used when we wanna "play" the playlist
+#from bauiv1lib.play import PlayWindow, PlaylistSelectContext
+
+#from bauiv1lib.playoptions import PlayOptionsWindow
+
+
+
+#======= UI Packages =======#
+from babase import (
+    get_virtual_screen_size
+)
 from bauiv1 import (
     # Window utils
-    Window, MainWindowState,
+    Window, MainWindowState, BasicMainWindowState,
     MainWindow,
     UIScale,
 
@@ -29,94 +128,11 @@ from bauiv1 import (
     gettexture,
     Mesh, Texture, Lstr,
 )
-from babase import (
-    get_virtual_screen_size
-)
-from bauiv1lib.playlist.editcontroller import PlaylistEditController
-import bauiv1lib.playlist.editcontroller
-from bauiv1lib.playlist.editgame import PlaylistEditGameWindow
-import bauiv1lib.playlist.editgame
-from bauiv1lib.playlist.edit import PlaylistEditWindow
-import bauiv1lib.playlist.edit
-from bauiv1lib.playlist import PlaylistTypeVars
-from babase import app, Plugin
-import babase
-import bascenev1 as bs
-import bauiv1 as bui
-from copy import deepcopy
-import logging
-plugman = dict(
-    plugin_name="fluffyplaylisteditor",
-    description="A simple not-so advanced Playlist Editor",
-    external_url="https://discord.com/channels/1001896771347304639/1483463979450896445",
-    authors=[
-        {"name": "FluffyPal", "email": "", "discord": "fluffypal"}
-    ],
-    version="1.1.0",
-)
+from bauiv1lib.confirm import ConfirmWindow
 
-# Started: 12 Mar 2026 at night from scratch
-# - Learning workflow
-# - configuring packages
-# - PlaylistEditWindow UI Polishing (I HATE UI POLISHING)
-
-# Continued: 13 Mar 2026
-# - PlaylistEditGameWindow UI Polishing (AAAA.. oh, found a bug)
-# - Implemented GameEdit configs reset and restore
-# - Implemented GameEdit map quick navigation buttons
-# - Lazy TypedDict PlaylistType
-
-# Continued: 17 Mar 2026
-# - PlaylistEditController logics overwrite
-# - Implemented PlaylistEdit duplicate game
-# - Refactor filter_playlist
-# - Implemented logics to show invalid games/maps in PlaylistEdit
-# - Refine GameEdit reset and restore
-
-# Continued: 7 June 2026
-# - Fixed map select not recorded on MapSelect
-# - Added batch game adding within supported maps
-
-
-# ======= PLAYLIST PARENT =======#
-
-# ======= PLAYLIST BORWSER =======#
-# Main Playlist Browser Window For Starting The Playlist
-# Then goes to PlaylistCustomizeBrowserWindow if pressing "customize..."
-# from bauiv1lib.playlist.browser import PlaylistBrowserWindow
-
-# import bauiv1lib.playlist.customizebrowser
-# from bauiv1lib.playlist.customizebrowser import PlaylistCustomizeBrowserWindow
-
-# ======= PLAYLIST ADDING/EDITING =======#
-# Main packages to modify
-# - Game edit window
-
-# from bauiv1lib.playlist.addgame import PlaylistAddGameWindow
-
-# - Playlist games edit window
-
-# Window for adding registered games to the playlist and then goes to PlaylistEditController for editing
-# The UI that shows games GameActivities names on the left and desc on the right
-# And "Get More Games..." on the bottom
-# After selecting the game, we goes to PlaylistEditGameWindow for configuring the game Settings and Map
-
-# - Game map select window
-# import bauiv1lib.playlist.mapselect
-# from bauiv1lib.playlist.mapselect import PlaylistMapSelectWindow
-
-
-# ======= PLAYLIST PLAYING =======#
-# This is used when we wanna "play" the playlist
-# from bauiv1lib.play import PlayWindow, PlaylistSelectContext
-
-# from bauiv1lib.playoptions import PlayOptionsWindow
-
-
-# ======= UI Packages =======#
-
-# ======= Type Hints =======#
-# from enum import Enum
+#======= Type Hints =======#
+#from enum import Enum
+from typing import Callable, Sequence, Literal, TypedDict, Any, cast
 
 
 class UntotalOldTypedPlaylistDict(TypedDict, total=False):
@@ -128,22 +144,36 @@ class UntotalOldTypedPlaylistDict(TypedDict, total=False):
     is_map_invalid: bool
     is_game_invalid: bool
 
-
 class OldTypedPlaylistDict(TypedDict):
     map: str
     level: str
-
 
 class TypedPlaylistDict(UntotalOldTypedPlaylistDict):
     settings: OldTypedPlaylistDict
     type: str
 
-
 TypedPlaylistType = list[TypedPlaylistDict]
 
-# -------------------------- UI TOOLS --------------------------#
+# In-memory clipboard for Copy/Paste Game (cleared on app restart).
+_COPIED_GAME: TypedPlaylistDict | None = None
+
+_RUNTIME_ENTRY_KEYS = (
+    'resolved_type',
+    'is_unowned_map',
+    'is_unowned_game',
+    'is_map_invalid',
+    'is_game_invalid',
+)
 
 
+def _strip_runtime_entry_flags(entry: TypedPlaylistDict) -> TypedPlaylistDict:
+    """Remove transient filter/UI flags from a playlist entry."""
+    for key in _RUNTIME_ENTRY_KEYS:
+        entry.pop(key, None)  # pyright: ignore[reportGeneralTypeIssues]
+    return entry
+
+
+#-------------------------- UI TOOLS --------------------------#
 def buttonwidget(
     *,
     edit: Widget | None = None,
@@ -158,7 +188,7 @@ def buttonwidget(
     up_widget: Widget | None = None,
     left_widget: Widget | None = None,
     right_widget: Widget | None = None,
-    # texture: Texture | None = None,
+    #texture: Texture | None = None,
     text_scale: float | None = None,
     textcolor: Sequence[float] | None = None,
     enable_sound: bool | None = None,
@@ -230,14 +260,13 @@ def buttonwidget(
         better_bg_fit=better_bg_fit
     )
 
-
 def create_container(size: tuple[float, float], **kwargs) -> Widget:
     """Create the main window with overlay."""
     # Container
     p = containerwidget(
-        # parent=get_special_widget('overlay_stack'),
+        #parent=get_special_widget('overlay_stack'),
         background=False,
-        # transition='in_scale',
+        #transition='in_scale',
         size=size,
         **kwargs
     )
@@ -262,7 +291,7 @@ def create_container(size: tuple[float, float], **kwargs) -> Widget:
         tilt_scale=6,
         color=tuple(col*1.5 for col in color_theme.get_color('primary'))
     )
-    f = imagewidget(  # Foreground
+    f = imagewidget( # Foreground
         texture=gettexture('white'),
         parent=p,
         size=size,
@@ -277,51 +306,40 @@ def create_container(size: tuple[float, float], **kwargs) -> Widget:
 
     return p
 
-
 def create_confirm(callback: Callable, text: str) -> Callable:
     return lambda: ConfirmWindow(
         text=f"{text}?",
-        color=color_theme.get_color('primary'),  # pyright: ignore[reportArgumentType]
+        color=color_theme.get_color('primary'), # pyright: ignore[reportArgumentType]
         action=callback
     )
 
-
 _SOUND_VOL = 1.2
-
-
 def play_error_sound():
     bui.getsound('error').play(_SOUND_VOL)
-
 
 def play_guncocking_sound():
     bui.getsound('gunCocking').play(_SOUND_VOL)
 
-
 def play_ding_sound():
     bui.getsound('ding').play(_SOUND_VOL)
-
 
 def play_powerdown_sound():
     bui.getsound('powerdown01').play(_SOUND_VOL)
 
-
 def play_shield_down_sound():
     bui.getsound('shieldDown').play(_SOUND_VOL)
-
 
 def play_shield_up_sound():
     bui.getsound('shieldUp').play(_SOUND_VOL)
 
-
 def play_deek_sound():
     bui.getsound(choice(['deek', 'deek2'])).play(_SOUND_VOL)
-
 
 def play_click_sound():
     bui.getsound('click01').play(_SOUND_VOL)
 
 
-class ScreenmessageColors:
+class Colors:
     RED = (1, 0, 0)
     GREEN = (0, 1, 0)
     BS_GREEN = (0.6, 1, 0.6)
@@ -340,8 +358,6 @@ class ScreenmessageColors:
 _COLOR_TYPE = Literal[
     'bg', 'primary', 'secondary', 'tertiary', 'unknown'
 ]
-
-
 class ColorTheme:
     main_color: Sequence[float] = (0.8, 0.8, 0.8)
     colors: dict[_COLOR_TYPE, Sequence[float]] = {
@@ -359,7 +375,7 @@ class ColorTheme:
 color_theme = ColorTheme()
 
 
-# -------------------------- MAIN --------------------------#
+#-------------------------- MAIN --------------------------#
 class FluffyPlaylistEditController(PlaylistEditController):
     def __init__(
         self,
@@ -388,6 +404,7 @@ class FluffyPlaylistEditController(PlaylistEditController):
         self._is_batch_add = False
         self._pre_game_add_state: MainWindowState | None = None
         self._pre_game_edit_state: MainWindowState | None = None
+        self._pre_raw_edit_state: MainWindowState | None = None
 
         # Make sure config exists.
         if self._config_name_full not in appconfig:
@@ -404,7 +421,7 @@ class FluffyPlaylistEditController(PlaylistEditController):
                 ],
                 sessiontype=sessiontype,
                 remove_unowned=False,
-                # add_resolved_type=True, # HACK: This would cause json error as we save a Python class which aren't serializable
+                #add_resolved_type=True, # HACK: This would cause json error as we save a Python class which aren't serializable
                 name=existing_playlist_name,
                 print_exc=False
             )
@@ -444,10 +461,11 @@ class FluffyPlaylistEditController(PlaylistEditController):
         # skip back to there once we're fully done.
         self._back_state = editwindow.main_window_back_state
 
+
     def duplicate_game_pressed(self) -> bool:
         """Duplicate the currently selected game in the playlist and insert it just after."""
         if not self._playlist or self._selected_index is None:
-            bs.screenmessage("No game selected to duplicate", ScreenmessageColors.ORANGE)
+            bs.screenmessage("No game selected to duplicate", Colors.ORANGE)
             play_error_sound()
             return False
 
@@ -465,19 +483,168 @@ class FluffyPlaylistEditController(PlaylistEditController):
         except (ImportError, AttributeError):
             name = new_entry['type']
 
-        bs.screenmessage(f"Game '{name}' duplicated", ScreenmessageColors.BS_GREEN)
+        bs.screenmessage(f"Game '{name}' duplicated", Colors.BS_GREEN)
+        return True
+
+    def copy_game_pressed(self) -> bool:
+        """Copy the selected game entry into the module clipboard."""
+        global _COPIED_GAME
+
+        if not self._playlist or self._selected_index is None:
+            bs.screenmessage(
+                'No game selected to copy', Colors.ORANGE
+            )
+            play_error_sound()
+            return False
+
+        entry = _strip_runtime_entry_flags(
+            deepcopy(self._playlist[self._selected_index])
+        )
+        _COPIED_GAME = entry
+
+        try:
+            cls = babase.getclass(entry['type'], bs.GameActivity)
+            name = cls.getname()
+        except (ImportError, AttributeError, TypeError):
+            name = entry['type']
+
+        bs.screenmessage(
+            f"Game '{name}' copied", Colors.BS_GREEN
+        )
+        return True
+
+    def _insert_pasted_entry(self, new_entry: TypedPlaylistDict) -> None:
+        """Insert a pasted entry after the current selection."""
+        if self._playlist and self._selected_index is not None:
+            ins_index = self._selected_index + 1
+        else:
+            ins_index = 0
+        self._playlist.insert(ins_index, new_entry)
+        self._selected_index = ins_index
+        self._edit_ui_selection = None
+
+    def _blind_paste_entry(self, *, warning: str) -> bool:
+        """Paste clipboard as-is (no session/settings/map adaptation)."""
+        assert _COPIED_GAME is not None
+        new_entry = _strip_runtime_entry_flags(deepcopy(_COPIED_GAME))
+        self._insert_pasted_entry(new_entry)
+        bs.screenmessage(warning, Colors.YELLOW)
+        return True
+
+    def paste_game_pressed(self) -> bool:
+        """Paste clipboard game after selection, adapted to this session type."""
+        if _COPIED_GAME is None:
+            bs.screenmessage(
+                'No game copied to paste', Colors.ORANGE
+            )
+            play_error_sound()
+            return False
+
+        type_name = _COPIED_GAME['type']
+        try:
+            gametype = babase.getclass(
+                type_name, subclassof=bs.GameActivity
+            )
+        except ImportError as e:
+            logging.error(e)
+            return self._blind_paste_entry(
+                warning=(
+                    f"Pasted '{type_name}' without validation (import failed: {e})\n"
+                    "Install/enable the game mod, or fix type via Edit Raw."
+                )
+            )
+        except AttributeError as e:
+            logging.error(e)
+            return self._blind_paste_entry(
+                warning=(
+                    f"Can't resolve game class: {e}\n"
+                    "Pasted raw; maybe try fix it via Edit Raw?"
+                )
+            )
+        except TypeError as e:
+            logging.error(e)
+            return self._blind_paste_entry(
+                warning=(
+                    f"'{type_name}' is not a GameActivity ({e})\n"
+                    "Pasted raw; fix type via Edit Raw."
+                )
+            )
+        except Exception as e:
+            logging.error(e)
+            bs.screenmessage(
+                f"Unknown error while pasting game: {e}",
+                Colors.ORANGE,
+            )
+            play_error_sound()
+            return False
+
+        if not gametype.supports_session_type(self._sessiontype):
+            bs.screenmessage(
+                f"'{gametype.getname()}' does not support this playlist session type",
+                Colors.ORANGE,
+            )
+            play_error_sound()
+            return False
+
+        new_entry = _strip_runtime_entry_flags(deepcopy(_COPIED_GAME))
+        settings_defs = gametype.get_available_settings(self._sessiontype)
+        allowed = {setting.name for setting in settings_defs}
+
+        src_settings = new_entry.get('settings') or {}
+        adapted: OldTypedPlaylistDict = {}  # pyright: ignore[reportAssignmentType]
+
+        if 'map' in src_settings:
+            adapted['map'] = src_settings['map']
+        elif 'map' in new_entry:
+            adapted['map'] = new_entry['map']  # pyright: ignore[reportGeneralTypeIssues]
+
+        if 'level' in src_settings:
+            adapted['level'] = src_settings['level']  # pyright: ignore[reportGeneralTypeIssues]
+
+        for key, value in src_settings.items():
+            if key in ('map', 'level'):
+                continue
+            if key in allowed:
+                adapted[key] = value  # pyright: ignore[reportGeneralTypeIssues]
+
+        for setting in settings_defs:
+            if setting.name not in adapted:
+                adapted[setting.name] = setting.default  # pyright: ignore[reportGeneralTypeIssues]
+
+        valid_maps = gametype.get_supported_maps(self._sessiontype)
+        if not valid_maps:
+            bs.screenmessage(
+                f"'{gametype.getname()}' has no valid maps for this session",
+                Colors.ORANGE,
+            )
+            play_error_sound()
+            return False
+
+        current_map = adapted.get('map')
+        if current_map not in valid_maps:
+            adapted['map'] = choice(valid_maps)
+
+        new_entry['settings'] = adapted
+        if 'map' in adapted:
+            new_entry['map'] = adapted['map']  # pyright: ignore[reportGeneralTypeIssues]
+
+        self._insert_pasted_entry(new_entry)
+
+        bs.screenmessage(
+            f"Game '{gametype.getname()}' pasted",
+            Colors.BS_GREEN,
+        )
         return True
 
     def toggle_epic_mode(self) -> bool:
         if not self._playlist or self._selected_index is None:
-            bs.screenmessage("No game selected to toggle epic mode", ScreenmessageColors.ORANGE)
+            bs.screenmessage("No game selected to toggle epic mode", Colors.ORANGE)
             play_error_sound()
             return False
 
         entry = self._playlist[self._selected_index]
         if (epic_setting := 'Epic Mode') in entry['settings'] and isinstance(entry['settings'][epic_setting], bool):
-            # pyright: ignore[reportGeneralTypeIssues]
-            self._playlist[self._selected_index]['settings'][epic_setting] = not entry['settings'][epic_setting]
+            self._playlist[self._selected_index]['settings'][epic_setting] = not entry['settings'][epic_setting] # pyright: ignore[reportGeneralTypeIssues]
         else:
             play_error_sound()
             return False
@@ -485,20 +652,19 @@ class FluffyPlaylistEditController(PlaylistEditController):
 
     def toggle_solo_mode(self) -> bool:
         if not self._playlist or self._selected_index is None:
-            bs.screenmessage("No game selected to toggle solo mode", ScreenmessageColors.ORANGE)
+            bs.screenmessage("No game selected to toggle solo mode", Colors.ORANGE)
             play_error_sound()
             return False
 
         entry = self._playlist[self._selected_index]
         if (solo_setting := 'Solo Mode') in entry['settings'] and isinstance(entry['settings'][solo_setting], bool):
-            # pyright: ignore[reportGeneralTypeIssues]
-            self._playlist[self._selected_index]['settings'][solo_setting] = not entry['settings'][solo_setting]
+            self._playlist[self._selected_index]['settings'][solo_setting] = not entry['settings'][solo_setting] # pyright: ignore[reportGeneralTypeIssues]
         else:
             play_error_sound()
             return False
         return True
 
-    def reslove_default_settings_defs(self, settings: OldTypedPlaylistDict) -> list[bs.Setting]:
+    def resolve_default_settings_defs(self, settings: OldTypedPlaylistDict) -> list[bs.Setting]:
         default_settings = list[bs.Setting]()
         if (epic_mode := 'Epic Mode') in settings:
             default_settings.append(
@@ -550,24 +716,23 @@ class FluffyPlaylistEditController(PlaylistEditController):
                 subclassof=bs.GameActivity
             )
         except AttributeError as e:
-            bs.screenmessage(
-                f'Can\'t edit game: {e}. Maybe try fix it?', ScreenmessageColors.YELLOW)
+            bs.screenmessage(f'Can\'t edit game: {e}. Maybe try fix it?', Colors.YELLOW)
             play_error_sound()
             return
 
         except ModuleNotFoundError as e:
             class FakeGameActivity(bs.GameActivity):
                 name = playlist['type']
-                available_settings = self.reslove_default_settings_defs(playlist['settings'])
+                available_settings = self.resolve_default_settings_defs(playlist['settings'])
             cls = FakeGameActivity
 
         self._show_edit_ui(
             gametype=cls,
-            settings=playlist['settings'],  # pyright: ignore[reportArgumentType]
+            settings=playlist['settings'], # pyright: ignore[reportArgumentType]
             from_window=from_window,
         )
 
-    def _show_edit_ui(  # pyright: ignore[reportIncompatibleMethodOverride]
+    def _show_edit_ui( # pyright: ignore[reportIncompatibleMethodOverride]
         self,
         gametype: type[bs.GameActivity],
         settings: TypedPlaylistDict | None,
@@ -597,7 +762,7 @@ class FluffyPlaylistEditController(PlaylistEditController):
         assert self._pre_game_edit_state is None
         self._pre_game_edit_state = editwindow.main_window_back_state
 
-    def _edit_game_done(  # pyright: ignore[reportIncompatibleMethodOverride]
+    def _edit_game_done( # pyright: ignore[reportIncompatibleMethodOverride]
         self, config: TypedPlaylistDict | None, from_window: bui.MainWindow
     ) -> None:
         """Called after finished editing/adding a game"""
@@ -636,6 +801,7 @@ class FluffyPlaylistEditController(PlaylistEditController):
                         self._playlist.insert(insert_index, new_config)
                         insert_index += 1
 
+
             play_guncocking_sound()
 
         # If we're adding, jump to before the add started.
@@ -654,6 +820,7 @@ class FluffyPlaylistEditController(PlaylistEditController):
         self._pre_game_add_state = None
         self._is_batch_add = False
 
+
     def _get_supported_maps_for_game(self, config: TypedPlaylistDict, gametype: type[bs.GameActivity]):
         assert app.classic is not None
         store = app.classic.store
@@ -668,9 +835,52 @@ class FluffyPlaylistEditController(PlaylistEditController):
 
         return sorted(valid_maps)
 
+
     def batch_add_game_pressed(self, from_window: MainWindow):
         self._is_batch_add = True
         self.add_game_pressed(from_window)
+
+    def edit_raw_settings_pressed(self, from_window: MainWindow) -> None:
+        if not self._playlist:
+            bs.screenmessage(
+                'No game selected to edit raw settings',
+                Colors.ORANGE,
+            )
+            play_error_sound()
+            return
+        if not from_window.main_window_has_control():
+            return
+
+        entry = deepcopy(self._playlist[self._selected_index])
+        editwindow = from_window.main_window_replace(
+            lambda: FluffyPlaylistRawEditWindow(
+                entry=entry,
+                completion_call=self._raw_edit_done,
+            )
+        )
+        assert editwindow is not None
+        assert self._pre_raw_edit_state is None
+        self._pre_raw_edit_state = editwindow.main_window_back_state
+
+    def _raw_edit_done(
+        self, config: TypedPlaylistDict | None, from_window: bui.MainWindow
+    ) -> None:
+        if not from_window.main_window_has_control():
+            return
+
+        if config is None:
+            play_powerdown_sound()
+        else:
+            updated = deepcopy(self._playlist[self._selected_index])
+            updated['type'] = config['type']
+            updated['settings'] = deepcopy(config['settings'])
+            self._playlist[self._selected_index] = updated
+            play_guncocking_sound()
+
+        assert self._pre_raw_edit_state is not None
+        from_window.main_window_back_state = self._pre_raw_edit_state
+        from_window.main_window_back()
+        self._pre_raw_edit_state = None
 
 
 class FluffyPlaylistEditWindow(PlaylistEditWindow):
@@ -682,12 +892,12 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
     ):
         self._list_widgets: list[Widget] = []
         self._editcontroller = editcontroller
-        editcontroller._is_batch_add = False  # HACK: Couldn't think of any clean idea :p
+        editcontroller._is_batch_add = False # HACK: Couldn't think of any clean idea :p
 
         self._r = 'editGameListWindow'
         prev_selection: str | None = self._editcontroller.get_edit_ui_selection()
 
-        # Container Setup
+        ### Container Setup
         uiscale = app.ui_v1.uiscale
         is_small_ui = uiscale is UIScale.SMALL
         # Keep a constant aspect ratio for all UIScale values.
@@ -707,25 +917,25 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
         self._width = int(self._width)
         self._height = int(self._height)
 
-        MainWindow.__init__(self,  # pyright: ignore[reportArgumentType]
-                            root_widget=create_container(
-                                size=(self._width, self._height),
-                                scale=(
-                                    1.20 if is_small_ui else
-                                    0.80 if uiscale is UIScale.MEDIUM else
-                                    0.60
-                                ),
-                                toolbar_visibility=(
-                                    'menu_minimal_no_back'
-                                    if is_small_ui
-                                    else 'menu_full'
-                                ),
-                            ),
-                            transition=transition,
-                            origin_widget=origin_widget,
-                            )
+        MainWindow.__init__(self, # pyright: ignore[reportArgumentType]
+            root_widget=create_container(
+                size=(self._width, self._height),
+                scale=(
+                    1.20 if is_small_ui else
+                    0.80 if uiscale is UIScale.MEDIUM else
+                    0.60
+                ),
+                toolbar_visibility=(
+                    'menu_minimal_no_back'
+                    if is_small_ui
+                    else 'menu_full'
+                ),
+            ),
+            transition=transition,
+            origin_widget=origin_widget,
+        )
 
-        # Widgets/children
+        ### Widgets/children
         # Buttons
         self.b_color = b_color = color_theme.get_color('primary')
         self.b_textcolor = b_textcolor = color_theme.get_color('secondary')
@@ -806,6 +1016,51 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
             textcolor=b_textcolor,
             text_scale=0.8,
             label="Toggle\nSolo Mode",
+        )
+        v -= v_gap
+
+        buttonwidget(
+            parent=self._root_widget,
+            position=(r_h, v),
+            size=(110, right_button_v_size),
+            on_activate_call=self._copy_game,
+            enable_sound=False,
+            autoselect=True,
+            button_type='square',
+            color=b_color,
+            textcolor=b_textcolor,
+            text_scale=0.8,
+            label="Copy\nGame",
+        )
+        v -= v_gap
+
+        buttonwidget(
+            parent=self._root_widget,
+            position=(r_h, v),
+            size=(110, right_button_v_size),
+            on_activate_call=self._paste_game,
+            enable_sound=False,
+            autoselect=True,
+            button_type='square',
+            color=b_color,
+            textcolor=b_textcolor,
+            text_scale=0.8,
+            label="Paste\nGame",
+        )
+        v -= v_gap
+
+        buttonwidget(
+            parent=self._root_widget,
+            position=(r_h, v),
+            size=(110, right_button_v_size),
+            on_activate_call=self._edit_raw_settings,
+            enable_sound=True,
+            autoselect=True,
+            button_type='square',
+            color=b_color,
+            textcolor=b_textcolor,
+            text_scale=0.8,
+            label="Edit Raw\nSettings",
         )
         v -= v_gap
 
@@ -895,7 +1150,7 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
             position=(h, v),
             size=(42, 35),
             on_activate_call=self._move_up,
-            label=bui.charstr(bui.SpecialChar.UP_ARROW),
+            label=bui.SpecialChar.UP_ARROW.value,
             button_type='square',
             color=b_color,
             textcolor=b_textcolor,
@@ -912,7 +1167,7 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
             button_type='square',
             color=b_color,
             textcolor=b_textcolor,
-            label=bui.charstr(bui.SpecialChar.DOWN_ARROW),
+            label=bui.SpecialChar.DOWN_ARROW.value,
             repeat=True,
         )
 
@@ -998,7 +1253,7 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
             description=bui.Lstr(resource=f'{self._r}.listNameText'),
             editable=True,
             padding=4,
-            on_return_press_call=self._save_press_with_sound,
+            on_submit_call=self._save_press_with_sound,
         )
         widget(edit=self._columnwidget, up_widget=text_field)
         widget(edit=cancel_button, down_widget=text_field)
@@ -1045,8 +1300,8 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
                 subs=[
                     ('${NAME}', name),
                     ('${MAP}', bs.get_map_display_string(
-                        bs.get_filtered_map_name(pentry['settings']['map'])),
-                     ),
+                               bs.get_filtered_map_name(pentry['settings']['map'])),
+                    ),
                 ],
             )
         elif 'map' in pentry:
@@ -1055,8 +1310,8 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
                 subs=[
                     ('${NAME}', name),
                     ('${MAP}', bs.get_map_display_string(
-                        bs.get_filtered_map_name(pentry['map'])),
-                     ),
+                               bs.get_filtered_map_name(pentry['map'])),
+                    ),
                 ],
             )
         else:
@@ -1065,10 +1320,12 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
 
         return sval
 
+
     def _duplicate_selected_game(self) -> None:
         if self._editcontroller.duplicate_game_pressed():
             play_guncocking_sound()
             self._refresh()
+
 
     def _move_down(self) -> None:
         if len(self._editcontroller.get_playlist()) > 1:
@@ -1078,15 +1335,33 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
         if len(self._editcontroller.get_playlist()) > 1:
             super()._move_up()
 
+
     def _toggle_epic_mode(self):
         if self._editcontroller.toggle_epic_mode():
             play_guncocking_sound()
             self._refresh()
 
+
     def _toggle_solo_mode(self):
         if self._editcontroller.toggle_solo_mode():
             play_guncocking_sound()
             self._refresh()
+
+    def _copy_game(self) -> None:
+        if self._editcontroller.copy_game_pressed():
+            play_guncocking_sound()
+
+    def _paste_game(self) -> None:
+        if self._editcontroller.paste_game_pressed():
+            play_guncocking_sound()
+            self._refresh()
+
+    def _edit_raw_settings(self) -> None:
+        self._editcontroller.setname(
+            cast(str, bui.textwidget(query=self._text_field))
+        )
+        self._editcontroller.edit_raw_settings_pressed(from_window=self)
+
 
     def _refresh(self) -> None:
         # Need to grab this here as rebuilding the list will
@@ -1095,17 +1370,15 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
 
         while self._list_widgets:
             self._list_widgets.pop().delete()
-        # pyright: ignore[reportAssignmentType]
-        for index, pentry in enumerate(self._editcontroller.get_playlist()):
+        for index, pentry in enumerate(self._editcontroller.get_playlist()): # pyright: ignore[reportAssignmentType]
             pentry: TypedPlaylistDict
             try:
                 cls = babase.getclass(pentry['type'], subclassof=bs.GameActivity)
-                # pyright: ignore[reportArgumentType]
-                desc = cls.get_settings_display_string(pentry)
+                desc = cls.get_settings_display_string(pentry) # pyright: ignore[reportArgumentType]
                 color = (0.8, 0.8, 0.8, 1.0)
             except Exception:
-                # logging.exception('Error in playlist refresh.')
-                # desc = "(invalid: '" + pentry['type'] + "')"
+                #logging.exception('Error in playlist refresh.')
+                #desc = "(invalid: '" + pentry['type'] + "')"
                 desc = self._get_invalid_game_name(pentry)
                 color = color_theme.get_color('unknown')
 
@@ -1143,6 +1416,797 @@ class FluffyPlaylistEditWindow(PlaylistEditWindow):
         self._editcontroller.batch_add_game_pressed(from_window=self)
 
 
+def infer_raw_setting_defs(
+    settings: OldTypedPlaylistDict,
+) -> list[tuple[str, bs.Setting | None, Any]]:
+    """Build Setting defs for existing settings keys (types locked)."""
+    known: dict[str, bs.Setting] = {}
+
+    if (epic_mode := 'Epic Mode') in settings:
+        known[epic_mode] = bs.BoolSetting(
+            epic_mode, default=settings[epic_mode]
+        )
+    if (solo_mode := 'Solo Mode') in settings:
+        known[solo_mode] = bs.BoolSetting(
+            solo_mode, default=settings[solo_mode]
+        )
+    if (time_limit := 'Time Limit') in settings:
+        known[time_limit] = bs.IntChoiceSetting(
+            time_limit,
+            choices=[
+                ('None', 0),
+                ('1 Minute', 60),
+                ('2 Minutes', 120),
+                ('5 Minutes', 300),
+                ('10 Minutes', 600),
+                ('20 Minutes', 1200),
+            ],
+            default=settings[time_limit],
+        )
+    if (respawn_times := 'Respawn Times') in settings:
+        known[respawn_times] = bs.FloatChoiceSetting(
+            respawn_times,
+            choices=[
+                ('Shorter', 0.25),
+                ('Short', 0.5),
+                ('Normal', 1.0),
+                ('Long', 2.0),
+                ('Longer', 4.0),
+            ],
+            default=settings[respawn_times],
+        )
+
+    rows: list[tuple[str, bs.Setting | None, Any]] = []
+    for name, value in settings.items():
+        if name in known:
+            rows.append((name, known[name], value))
+            continue
+        value_type = type(value)
+        setting: bs.Setting | None = None
+        if value_type is bool:
+            setting = bs.BoolSetting(name, default=value)  # pyright: ignore[reportArgumentType]
+        elif value_type is int:
+            setting = bs.IntSetting(
+                name,
+                default=value,  # pyright: ignore[reportArgumentType]
+                min_value=-999999,
+                max_value=999999,
+                increment=1,
+            )
+        elif value_type is float:
+            setting = bs.FloatSetting(
+                name,
+                default=value,  # pyright: ignore[reportArgumentType]
+                min_value=-999999.0,
+                max_value=999999.0,
+                increment=0.25,
+            )
+        # str / other: form uses editable text or read-only repr
+        rows.append((name, setting, value))
+    return rows
+
+
+def _strict_value_matches_type(value: Any, expected: type) -> bool:
+    """Strict type check (bool is not accepted as int)."""
+    if expected is float:
+        return type(value) is float or type(value) is int
+    return type(value) is expected
+
+
+class FluffyPlaylistRawEditWindow(MainWindow):
+    """Form + JSON editor for a playlist entry's type and settings."""
+
+    def __init__(
+        self,
+        entry: TypedPlaylistDict,
+        completion_call: Callable[
+            [TypedPlaylistDict | None, bui.MainWindow], Any
+        ],
+        transition: str | None = 'in_right',
+        origin_widget: bui.Widget | None = None,
+    ):
+        self._completion_call = completion_call
+        self._entry = deepcopy(entry)
+        self._original_settings = deepcopy(entry['settings'])
+        self._settings: OldTypedPlaylistDict = deepcopy(entry['settings'])
+        self._game_type = str(entry['type'])
+        self._locked_types: dict[str, type] = {
+            k: type(v) for k, v in self._original_settings.items()
+        }
+        self._mode: Literal['form', 'json'] = 'form'
+        self._choice_selections: dict[str, int] = {}
+        self._str_widgets: dict[str, Widget] = {}
+        self._type_widget: Widget | None = None
+        self._json_widget: Widget | None = None
+        self._scrollwidget: Widget | None = None
+        self._subcontainer: Widget | None = None
+        self._mode_button: Widget | None = None
+
+        uiscale = app.ui_v1.uiscale
+        is_small_ui = uiscale is UIScale.SMALL
+        base_width = 900
+        aspect_ratio = 5 / 4
+        self._width = width = int(base_width * 1.65)
+        self._height = height = int(base_width / aspect_ratio)
+        self.x_inset = int(width * (0.09 if is_small_ui else 0.0225))
+        self.yoffs = yoffs = -58 if is_small_ui else -45
+        y_extra2 = 50
+
+        super().__init__(
+            root_widget=create_container(
+                size=(width, height),
+                color=color_theme.get_color('bg'),
+                scale=(
+                    1.10
+                    if is_small_ui
+                    else 0.80 if uiscale is UIScale.MEDIUM else 0.70
+                ),
+                toolbar_visibility=(
+                    'menu_minimal_no_back'
+                    if uiscale is UIScale.SMALL
+                    else 'menu_full'
+                ),
+            ),
+            transition=transition,
+            origin_widget=origin_widget,
+        )
+
+        b_color = color_theme.get_color('primary')
+        b_textcolor = color_theme.get_color('secondary')
+
+        cancel_button = buttonwidget(
+            parent=self._root_widget,
+            position=(45 + self.x_inset, height - 82 + y_extra2 + yoffs),
+            size=(180, 65),
+            label=bui.Lstr(resource='cancelText'),
+            autoselect=True,
+            scale=0.75,
+            text_scale=1.3,
+            color=(b_color[0] * 1.2, *b_color[1:]),
+            textcolor=b_textcolor,
+            on_activate_call=bui.CallStrict(self._cancel),
+        )
+        containerwidget(edit=self._root_widget, cancel_button=cancel_button)
+
+        textwidget(
+            parent=self._root_widget,
+            position=(-18, height - 70 + y_extra2 + yoffs),
+            size=(width, 25),
+            text='Edit Raw Settings',
+            color=bui.app.ui_v1.title_color,
+            maxwidth=width * 0.35,
+            scale=1.1,
+            h_align='center',
+            v_align='center',
+        )
+
+        self._apply_button = apply_button = buttonwidget(
+            parent=self._root_widget,
+            position=(
+                width - ((255 if is_small_ui else 235) + self.x_inset),
+                height - 82 + y_extra2 + yoffs,
+            ),
+            size=(200, 65),
+            scale=0.75,
+            text_scale=1.3,
+            color=(b_color[0], b_color[1] * 1.2, b_color[2]),
+            textcolor=b_textcolor,
+            label=bui.Lstr(resource='applyText'),
+            on_activate_call=bui.CallStrict(self._apply),
+        )
+        containerwidget(
+            edit=self._root_widget,
+            selected_child=apply_button,
+            start_button=apply_button,
+        )
+
+        v_gap = 60
+        r_h = self.x_inset * (9.05 if is_small_ui else 40)
+
+        v = self._height - 120 + yoffs
+        v *= 1.1
+        v -= 2.0
+        v -= v_gap
+
+        self._mode_button = buttonwidget(
+            parent=self._root_widget,
+            position=(r_h, v),
+            size=(200, 70),
+            scale=0.75,
+            text_scale=1.0,
+            color=b_color,
+            textcolor=b_textcolor,
+            label='View/Edit\nas JSON',
+            on_activate_call=bui.CallStrict(self._toggle_mode),
+        )
+
+        self._rebuild_body()
+
+    def get_main_window_state(self) -> bui.MainWindowState:
+        cls = type(self)
+        entry = self._entry
+        completion_call = self._completion_call
+        return BasicMainWindowState(
+            create_call=lambda transition, origin_widget: cls(
+                entry=entry,
+                completion_call=completion_call,
+                transition=transition,
+                origin_widget=origin_widget,
+            )
+        )
+
+    def main_window_should_preserve_selection(self) -> bool:
+        return False
+
+    def _cancel(self) -> None:
+        self._completion_call(None, self)
+
+    def _flush_form_widgets(self) -> bool:
+        """Pull editable text fields into _game_type / _settings."""
+        if self._type_widget is not None:
+            game_type = cast(str, bui.textwidget(query=self._type_widget)).strip()
+            if not game_type:
+                bs.screenmessage(
+                    'Game type cannot be empty',
+                    Colors.ORANGE,
+                )
+                play_error_sound()
+                return False
+            self._game_type = game_type
+
+        for name, wdg in self._str_widgets.items():
+            self._settings[name] = cast(str, bui.textwidget(query=wdg))
+        return True
+
+    def _build_entry_payload(self) -> TypedPlaylistDict:
+        payload = deepcopy(self._entry)
+        payload['type'] = self._game_type
+        payload['settings'] = deepcopy(self._settings)  # pyright: ignore[reportArgumentType]
+        return payload
+
+    def _apply(self) -> None:
+        if self._mode == 'json':
+            if not self._apply_json_to_state():
+                return
+        else:
+            if not self._flush_form_widgets():
+                return
+        self._completion_call(self._build_entry_payload(), self)
+
+    def _toggle_mode(self) -> None:
+        if self._mode == 'form':
+            if not self._flush_form_widgets():
+                return
+            self._mode = 'json'
+            if self._mode_button is not None:
+                buttonwidget(
+                    edit=self._mode_button, label='Back to\nForm'
+                )
+        else:
+            if not self._apply_json_to_state():
+                return
+            self._mode = 'form'
+            if self._mode_button is not None:
+                buttonwidget(
+                    edit=self._mode_button, label='View/Edit\nas JSON'
+                )
+        self._rebuild_body()
+
+    def _entry_json_text(self) -> str:
+        return json.dumps(
+            {'type': self._game_type, 'settings': self._settings},
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    def _apply_json_to_state(self) -> bool:
+        if self._json_widget is None:
+            return True
+        raw = cast(str, bui.textwidget(query=self._json_widget))
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            bs.screenmessage(f'Invalid JSON: {exc}', Colors.ORANGE)
+            play_error_sound()
+            return False
+
+        if not isinstance(data, dict):
+            bs.screenmessage(
+                'JSON root must be an object',
+                Colors.ORANGE,
+            )
+            play_error_sound()
+            return False
+
+        game_type = data.get('type')
+        settings = data.get('settings')
+        if not isinstance(game_type, str) or not game_type.strip():
+            bs.screenmessage(
+                'JSON "type" must be a non-empty string',
+                Colors.ORANGE,
+            )
+            play_error_sound()
+            return False
+        if not isinstance(settings, dict):
+            bs.screenmessage(
+                'JSON "settings" must be an object',
+                Colors.ORANGE,
+            )
+            play_error_sound()
+            return False
+
+        locked_keys = set(self._locked_types.keys())
+        new_keys = set(settings.keys())
+        if new_keys != locked_keys:
+            missing = locked_keys - new_keys
+            extra = new_keys - locked_keys
+            msg = 'Settings keys must match original'
+            if missing:
+                msg += f'; missing={sorted(missing)}'
+            if extra:
+                msg += f'; extra={sorted(extra)}'
+            bs.screenmessage(msg, Colors.ORANGE)
+            play_error_sound()
+            return False
+
+        coerced: OldTypedPlaylistDict = {}  # pyright: ignore[reportAssignmentType]
+        for key, expected in self._locked_types.items():
+            value = settings[key]
+            if not _strict_value_matches_type(value, expected):
+                bs.screenmessage(
+                    f'Setting "{key}" must stay {expected.__name__}',
+                    Colors.ORANGE,
+                )
+                play_error_sound()
+                return False
+            if expected is float and type(value) is int:
+                value = float(value)
+            coerced[key] = value
+
+        self._game_type = game_type.strip()
+        self._settings = coerced
+        return True
+
+    def _rebuild_body(self) -> None:
+        uiscale = app.ui_v1.uiscale
+        is_small_ui = uiscale is UIScale.SMALL
+        scroll_width = self._width - (
+            86 + (3 if is_small_ui else 5.5) * self.x_inset
+        )
+        scroll_height = self._height - (
+            175 if is_small_ui else 135
+        )
+        y_extra = 15
+
+        if self._scrollwidget:
+            self._scrollwidget.delete()
+            self._scrollwidget = None
+            self._subcontainer = None
+
+        self._str_widgets = {}
+        self._type_widget = None
+        self._json_widget = None
+        self._choice_selections = {}
+
+        self._scrollwidget = bui.scrollwidget(
+            parent=self._root_widget,
+            position=(
+                44 + self.x_inset,
+                (95 if is_small_ui else 55) + y_extra + self.yoffs,
+            ),
+            size=(scroll_width, scroll_height),
+            highlight=False,
+            claims_left_right=True,
+            selection_loops_to_parent=True,
+            border_opacity=0.4,
+        )
+
+        if self._mode == 'json':
+            entry_json_text = self._entry_json_text()
+            json_lines = len(entry_json_text.splitlines())
+            sub_height = 40 * json_lines
+
+            self._subcontainer = containerwidget(
+                parent=self._scrollwidget,
+                size=(scroll_width, sub_height * 1.05),
+                background=False,
+                claims_left_right=True,
+                selection_loops_to_parent=True,
+            )
+
+            self._json_widget = textwidget(
+                parent=self._subcontainer,
+                position=(20, 20),
+                size=(scroll_width - 40, sub_height),
+                text=self._entry_json_text(),
+                maxwidth=scroll_width - 50,
+                #max_chars=20000,
+                editable=True,
+                autoselect=True,
+                allow_clear_button=False,
+                h_align='left',
+                v_align='top',
+                color=(0.9, 0.9, 0.9, 1.0),
+            )
+            return
+
+        rows = infer_raw_setting_defs(self._settings)
+        spacing = 47
+        # type row + settings rows
+        sub_height = 80 + spacing * (len(rows) + 1) + 40
+        self._subcontainer = containerwidget(
+            parent=self._scrollwidget,
+            size=(scroll_width, sub_height),
+            background=False,
+            claims_left_right=True,
+            selection_loops_to_parent=True,
+        )
+
+        b_color = color_theme.get_color('primary')
+        b_textcolor = color_theme.get_color('secondary')
+        v = sub_height - 20
+        h = -40
+        mw1 = 280
+        mw2 = 70
+        item_h_pos = h + scroll_width * 0.96
+        widget_column: list[list[Widget]] = []
+
+        # Game type row
+        v -= spacing
+        textwidget(
+            parent=self._subcontainer,
+            position=(h + 50, v),
+            size=(100, 30),
+            maxwidth=mw1,
+            text='type',
+            h_align='left',
+            color=(0.8, 0.8, 0.8, 1.0),
+            v_align='center',
+        )
+        self._type_widget = textwidget(
+            parent=self._subcontainer,
+            position=(h + 160, v - 5),
+            size=(scroll_width * 0.62, 36),
+            text=self._game_type,
+            editable=True,
+            autoselect=True,
+            max_chars=200,
+            maxwidth=scroll_width * 0.6,
+            h_align='left',
+            v_align='center',
+            color=(0.6, 1.0, 0.6, 1.0),
+            padding=2,
+        )
+        widget_column.append([self._type_widget])
+
+        for name, setting, value in rows:
+            value_type = self._locked_types[name]
+            name_label = name
+
+            if isinstance(setting, bs.ChoiceSetting):
+                invalid = False
+                for choice in setting.choices:
+                    if len(choice) != 2 or not isinstance(choice[0], str):
+                        invalid = True
+                    elif not isinstance(choice[1], value_type):
+                        invalid = True
+                self._choice_selections[name] = 0
+                matched_choice = False
+                for index, choice in enumerate(setting.choices):
+                    if choice[1] == value:
+                        self._choice_selections[name] = index
+                        matched_choice = True
+                        break
+                choice_label = (
+                    setting.choices[self._choice_selections[name]][0]
+                    if matched_choice
+                    else str(value)
+                )
+
+                v -= spacing
+                textwidget(
+                    parent=self._subcontainer,
+                    position=(h + 50, v),
+                    size=(100, 30),
+                    maxwidth=mw1,
+                    text=name_label,
+                    h_align='left',
+                    color=(0.8, 0.8, 0.8, 1.0),
+                    v_align='center',
+                )
+                txt = textwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos - 95, v),
+                    size=(0, 28),
+                    text=choice_label,
+                    editable=False,
+                    color=(0.6, 1.0, 0.6, 1.0),
+                    maxwidth=mw2,
+                    h_align='right',
+                    v_align='center',
+                    padding=2,
+                )
+                btn1 = buttonwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos - 50 - 1, v),
+                    size=(28, 28),
+                    label='<',
+                    color=b_color,
+                    textcolor=b_textcolor,
+                    autoselect=True,
+                    on_activate_call=(
+                        bui.CallStrict(
+                            self._choice_inc, name, txt, setting, -1
+                        )
+                        if not invalid
+                        else play_error_sound
+                    ),
+                    repeat=True,
+                )
+                btn2 = buttonwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos + 5, v),
+                    size=(28, 28),
+                    label='>',
+                    color=b_color,
+                    textcolor=b_textcolor,
+                    autoselect=True,
+                    on_activate_call=(
+                        bui.CallStrict(
+                            self._choice_inc, name, txt, setting, 1
+                        )
+                        if not invalid
+                        else play_error_sound
+                    ),
+                    repeat=True,
+                )
+                self._settings[name] = value
+                widget_column.append([btn1, btn2])
+
+            elif isinstance(setting, (bs.IntSetting, bs.FloatSetting)):
+                v -= spacing
+                textwidget(
+                    parent=self._subcontainer,
+                    position=(h + 50, v),
+                    size=(100, 30),
+                    text=name_label,
+                    h_align='left',
+                    color=(0.8, 0.8, 0.8, 1.0),
+                    v_align='center',
+                    maxwidth=mw1,
+                )
+                txt = textwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos - 95, v),
+                    size=(0, 28),
+                    text=str(value),
+                    editable=False,
+                    color=(0.6, 1.0, 0.6, 1.0),
+                    maxwidth=mw2,
+                    h_align='right',
+                    v_align='center',
+                    padding=2,
+                )
+                btn1 = buttonwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos - 50 - 1, v),
+                    size=(28, 28),
+                    label='-',
+                    color=b_color,
+                    textcolor=b_textcolor,
+                    autoselect=True,
+                    on_activate_call=bui.CallStrict(
+                        self._inc,
+                        txt,
+                        setting.min_value,
+                        setting.max_value,
+                        -setting.increment,
+                        value_type,
+                        name,
+                    ),
+                    repeat=True,
+                )
+                btn2 = buttonwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos + 5, v),
+                    size=(28, 28),
+                    label='+',
+                    color=b_color,
+                    textcolor=b_textcolor,
+                    autoselect=True,
+                    on_activate_call=bui.CallStrict(
+                        self._inc,
+                        txt,
+                        setting.min_value,
+                        setting.max_value,
+                        setting.increment,
+                        value_type,
+                        name,
+                    ),
+                    repeat=True,
+                )
+                self._settings[name] = value
+                widget_column.append([btn1, btn2])
+
+            elif isinstance(setting, bs.BoolSetting) or value_type is bool:
+                v -= spacing
+                textwidget(
+                    parent=self._subcontainer,
+                    position=(h + 50, v),
+                    size=(100, 30),
+                    text=name_label,
+                    h_align='left',
+                    color=(0.8, 0.8, 0.8, 1.0),
+                    v_align='center',
+                    maxwidth=mw1,
+                )
+                txt = textwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos - 95, v),
+                    size=(0, 28),
+                    text=(
+                        bui.Lstr(resource='onText')
+                        if value
+                        else bui.Lstr(resource='offText')
+                    ),
+                    editable=False,
+                    color=(0.6, 1.0, 0.6, 1.0),
+                    maxwidth=mw2,
+                    h_align='right',
+                    v_align='center',
+                    padding=2,
+                )
+                cbw = checkboxwidget(
+                    parent=self._subcontainer,
+                    text='',
+                    position=(item_h_pos - 50 - 5, v - 2),
+                    size=(200, 30),
+                    autoselect=True,
+                    color=b_color,
+                    textcolor=b_textcolor,
+                    value=bool(value),
+                    on_value_change_call=bui.CallPartial(
+                        self._check_value_change, name, txt
+                    ),
+                )
+                self._settings[name] = bool(value)
+                widget_column.append([cbw])
+
+            elif value_type is str:
+                v -= spacing
+                textwidget(
+                    parent=self._subcontainer,
+                    position=(h + 50, v),
+                    size=(100, 30),
+                    text=name_label,
+                    h_align='left',
+                    color=(0.8, 0.8, 0.8, 1.0),
+                    v_align='center',
+                    maxwidth=mw1,
+                )
+                str_wdg = textwidget(
+                    parent=self._subcontainer,
+                    position=(h + 160, v - 5),
+                    size=(scroll_width * 0.55, 36),
+                    text=str(value),
+                    editable=True,
+                    autoselect=True,
+                    max_chars=200,
+                    maxwidth=scroll_width * 0.53,
+                    h_align='left',
+                    v_align='center',
+                    color=(0.6, 1.0, 0.6, 1.0),
+                    padding=2,
+                )
+                self._str_widgets[name] = str_wdg
+                self._settings[name] = str(value)
+                widget_column.append([str_wdg])
+
+            else:
+                v -= spacing
+                textwidget(
+                    parent=self._subcontainer,
+                    position=(h + 50, v),
+                    size=(100, 30),
+                    text=name_label,
+                    h_align='left',
+                    color=(0.8, 0.8, 0.8, 1.0),
+                    v_align='center',
+                    maxwidth=mw1,
+                )
+                textwidget(
+                    parent=self._subcontainer,
+                    position=(item_h_pos - 200, v),
+                    size=(0, 28),
+                    text=repr(value),
+                    editable=False,
+                    color=(1.0, 0.7, 0.3, 1.0),
+                    maxwidth=180,
+                    h_align='right',
+                    v_align='center',
+                    padding=2,
+                )
+
+        try:
+            prev_widgets: list[Widget] | None = None
+            for cwdg in widget_column:
+                if prev_widgets is not None:
+                    widget(edit=prev_widgets[-1], down_widget=cwdg[-1])
+                    widget(edit=cwdg[-1], up_widget=prev_widgets[-1])
+                    widget(edit=prev_widgets[0], down_widget=cwdg[0])
+                    widget(edit=cwdg[0], up_widget=prev_widgets[0])
+                prev_widgets = cwdg
+        except Exception:
+            logging.exception(
+                'Error wiring up raw-settings widget column.'
+            )
+
+    def _choice_inc(
+        self,
+        setting_name: str,
+        wdg: bui.Widget,
+        setting: bs.ChoiceSetting,
+        increment: int,
+    ) -> None:
+        choices = setting.choices
+        if increment > 0:
+            self._choice_selections[setting_name] = min(
+                len(choices) - 1, self._choice_selections[setting_name] + 1
+            )
+        else:
+            self._choice_selections[setting_name] = max(
+                0, self._choice_selections[setting_name] - 1
+            )
+        bui.textwidget(
+            edit=wdg,
+            text=choices[self._choice_selections[setting_name]][0],
+        )
+        self._settings[setting_name] = choices[
+            self._choice_selections[setting_name]
+        ][1]
+
+    def _check_value_change(
+        self, setting_name: str, wdg: bui.Widget, value: int
+    ) -> None:
+        bui.textwidget(
+            edit=wdg,
+            text=(
+                bui.Lstr(resource='onText')
+                if value
+                else bui.Lstr(resource='offText')
+            ),
+        )
+        self._settings[setting_name] = bool(value)
+
+    def _inc(
+        self,
+        ctrl: bui.Widget,
+        min_val: int | float,
+        max_val: int | float,
+        increment: int | float,
+        setting_type: type,
+        setting_name: str,
+    ) -> None:
+        if setting_type is float:
+            val = float(cast(str, bui.textwidget(query=ctrl)))
+        else:
+            val = int(cast(str, bui.textwidget(query=ctrl)))
+        val += increment
+        val = max(min_val, min(val, max_val))
+        if setting_type is float:
+            bui.textwidget(edit=ctrl, text=str(round(val, 2)))
+        elif setting_type is int:
+            bui.textwidget(edit=ctrl, text=str(int(val)))
+        else:
+            raise TypeError('invalid vartype: ' + str(setting_type))
+        self._settings[setting_name] = val
+
+
+from bascenev1 import (
+    get_filtered_map_name,
+    get_map_class,
+    get_map_display_string,
+)
 class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
 
     def __init__(
@@ -1204,7 +2268,10 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
                 filtered_map_name = get_filtered_map_name(
                     config['map']
                 )
-                if filtered_map_name not in unowned_maps:
+                if (
+                    filtered_map_name in valid_maps
+                    and filtered_map_name not in unowned_maps
+                ):
                     self._map = filtered_map_name
             elif (
                 config is not None
@@ -1212,9 +2279,12 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
                 and (raw_map := settings.get('map'))
             ):
                 filtered_map_name = get_filtered_map_name(raw_map)
-                if filtered_map_name not in unowned_maps:
+                if (
+                    filtered_map_name in valid_maps
+                    and filtered_map_name not in unowned_maps
+                ):
                     self._map = filtered_map_name
-            # else:
+            #else:
             #    raise Exception()
         except Exception:
             logging.exception('Error getting map for editor.')
@@ -1233,21 +2303,15 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
             else:
                 self._settings = config
         else:
-            self._settings: OldTypedPlaylistDict = {}  # pyright: ignore[reportAttributeAccessIssue]
+            self._settings: OldTypedPlaylistDict = {} # pyright: ignore[reportAttributeAccessIssue]
         self._settings['map'] = self._map
 
         self._default_settings = deepcopy(self._settings)
 
-        try:
-            self.map_tex_name = get_map_class(self._map).get_preview_texture_name()
-        except babase.NotFoundError:
-            self.map_tex_name = 'null'
-
-        if self.map_tex_name is None:
-            raise RuntimeError(f'No map preview tex found for {self._map}.')
+        self.map_tex = self._load_map_preview(self._map)
         self._choice_selections: dict[str, int] = {}
 
-        # Container Setup
+        ### Container Setup
         uiscale = app.ui_v1.uiscale
         is_small_ui = uiscale is UIScale.SMALL
         # Keep a constant aspect ratio for all UIScale values.
@@ -1258,32 +2322,32 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
         self._width = width = int(base_width * 1.65)
         self._height = height = int(base_width / aspect_ratio)
 
-        y_extra2 = 50  # For topper widget elements
+        y_extra2 = 50 # For topper widget elements
 
         # Adjust x_inset proportionally to width
         self.x_inset = int(width * (0.09 if is_small_ui else 0.0225))
         self.yoffs = yoffs = -68 if is_small_ui else -30
 
         MainWindow.__init__(self,
-                            root_widget=containerwidget(
-                                size=(width, height),
-                                color=color_theme.get_color('bg'),
-                                scale=(
-                                    1.10 if is_small_ui else
-                                    0.80 if uiscale is UIScale.MEDIUM else
-                                    0.70
-                                ),
-                                toolbar_visibility=(
-                                    'menu_minimal_no_back'
-                                    if uiscale is UIScale.SMALL
-                                    else 'menu_full'
-                                ),
-                            ),
-                            transition=transition,
-                            origin_widget=origin_widget,
-                            )
+            root_widget=containerwidget(
+                size=(width, height),
+                color=color_theme.get_color('bg'),
+                scale=(
+                    1.10 if is_small_ui else
+                    0.80 if uiscale is UIScale.MEDIUM else
+                    0.70
+                ),
+                toolbar_visibility=(
+                    'menu_minimal_no_back'
+                    if uiscale is UIScale.SMALL
+                    else 'menu_full'
+                ),
+            ),
+            transition=transition,
+            origin_widget=origin_widget,
+        )
 
-        # Widgets/children
+        ### Widgets/children
         b_color = color_theme.get_color('primary')
         b_textcolor = color_theme.get_color('secondary')
 
@@ -1293,7 +2357,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
             position=(45 + self.x_inset, height - 82 + y_extra2 + yoffs),
             size=(60, 48) if is_add else (180, 65),
             label=(
-                bui.charstr(bui.SpecialChar.BACK) if is_add else
+                bui.SpecialChar.BACK.value if is_add else
                 bui.Lstr(resource='cancelText')
             ),
             button_type='backSmall' if is_add else None,
@@ -1321,8 +2385,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
 
         self.add_button = add_button = original_buttonwidget(
             parent=self._root_widget,
-            position=(width - ((255 if is_small_ui else 235) + self.x_inset),
-                      height - 82 + y_extra2 + yoffs),
+            position=(width - ((255 if is_small_ui else 235) + self.x_inset), height - 82 + y_extra2 + yoffs),
             size=(200, 65),
             scale=0.75,
             text_scale=1.3,
@@ -1348,8 +2411,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
             color=b_color,
             textcolor=b_textcolor,
             label=reset_config_text,
-            on_activate_call=create_confirm(
-                self._reset_settings, reset_config_text.replace('\n', ' ')),
+            on_activate_call=create_confirm(self._reset_settings, reset_config_text.replace('\n', ' ')),
             icon=gettexture('replayIcon'),
             iconscale=1.5
         )
@@ -1366,8 +2428,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
             textcolor=b_textcolor,
             label=restore_config_text,
             on_activate_call=(
-                create_confirm(self._restore_settings, restore_config_text.replace(
-                    '\n', ' ')) if not is_add else play_error_sound
+                create_confirm(self._restore_settings, restore_config_text.replace('\n', ' ')) if not is_add else play_error_sound
             ),
             icon=gettexture('leftButton'),
             iconscale=1.5
@@ -1393,6 +2454,17 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
             )
 
     # Tools
+    def _load_map_preview(self, map_name: str) -> Texture:
+        """Load a map preview Texture (spec-based, with name-based fallback)."""
+        try:
+            tex = get_map_class(map_name).get_preview_texture()
+        except babase.NotFoundError:
+            tex = None
+        if tex is None:
+            # Fallback so editor UI still opens for broken/custom maps.
+            tex = gettexture('null')
+        return tex
+
     def _reset_settings(self):
         updated = False
         if self._settings:
@@ -1403,10 +2475,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
 
             if (def_map := self._default_settings['map']) != self._map:
                 self._map = def_map
-                try:
-                    self.map_tex_name = get_map_class(def_map).get_preview_texture_name()
-                except babase.NotFoundError:
-                    self.map_tex_name = 'null'
+                self.map_tex = self._load_map_preview(def_map)
                 updated = True
 
         if updated:
@@ -1420,19 +2489,16 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
         # Only update keys which are different, and track if anything actually changed
         for key, value in self._default_settings.items():
             if key not in self._settings or self._settings[key] != value:
-                # print(f'key restored: {self._settings[key]} -> {key}')
+                #print(f'key restored: {self._settings[key]} -> {key}')
                 self._settings[key] = value
                 updated = True
 
         # Check if map changed, update relevant attrs
         restored_map = get_filtered_map_name(self._settings['map'])
         if self._map != restored_map:
-            # print(f'map restored: {self._map} -> {restored_map}')
+            #print(f'map restored: {self._map} -> {restored_map}')
             self._map = restored_map
-            try:
-                self.map_tex_name = get_map_class(self._map).get_preview_texture_name()
-            except babase.NotFoundError:
-                self.map_tex_name = 'null'
+            self.map_tex = self._load_map_preview(self._map)
             updated = True
 
         if updated:
@@ -1449,16 +2515,16 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
         # I guess.. should this ever happen?
         cur_map = choice(valid_maps)
         self._map = cur_map
-        self.map_tex_name = get_map_class(cur_map).get_preview_texture_name()
+        self.map_tex = self._load_map_preview(cur_map)
         self._update_map_widget()
 
         play_deek_sound()
 
     def _update_map_widget(self):
-        assert self.map_tex_name and self._map
+        assert self.map_tex and self._map
         imagewidget(
             edit=self._map_imagewidget,
-            texture=gettexture(self.map_tex_name)
+            texture=self.map_tex
         )
         textwidget(
             edit=self._map_textwidget,
@@ -1469,8 +2535,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
         """Shift selection in the valid maps list by target (wrap around)"""
         valid_maps = self._valid_maps_owned
 
-        cur_map = self._map
-        assert cur_map
+        cur_map = self._map; assert cur_map
         try:
             cur_map_index = valid_maps.index(cur_map)
         except ValueError:
@@ -1478,7 +2543,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
         new_index = (cur_map_index + index) % len(valid_maps)
 
         self._map = valid_maps[new_index]
-        self.map_tex_name = get_map_class(self._map).get_preview_texture_name()
+        self.map_tex = self._load_map_preview(self._map)
 
         self._update_map_widget()
         play_click_sound()
@@ -1494,11 +2559,11 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
 
         scroll_width = self._width - (86 + (3 if is_small_ui else 5.5) * self.x_inset)
 
-        spacing = 47  # Scroller playlist config items spacing
-        y_extra = 15  # For scroller widget
+        spacing = 47 # Scroller playlist config items spacing
+        y_extra = 15 # For scroller widget
 
         # Calc our total height we'll need
-        scroll_height = map_height + 10  # map select and margin
+        scroll_height = map_height + 10 # map select and margin
         scroll_height += spacing * len(self._settings_defs)
 
         if not self._scrollwidget:
@@ -1550,22 +2615,28 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
             color=(0.8, 0.8, 0.8, 1.0),
             v_align='center',
         )
-        assert self.map_tex_name
-        map_tex = gettexture(self.map_tex_name)
+        assert self.map_tex
 
         self._map_imagewidget = imagewidget(
             parent=self._subcontainer,
             size=(256 * 0.7, 125 * 0.7),
             position=(h + scroll_width * 0.46, v - 90),
-            texture=map_tex,
-            mesh_opaque=bui.getmesh('level_select_button_opaque'),
-            mesh_transparent=bui.getmesh('level_select_button_transparent'),
-            mask_texture=gettexture('mapPreviewMask'),
+            texture=self.map_tex,
+            mesh_opaque=(
+                _classiccatalogassets.meshes.level_select_button_opaque.get()
+            ),
+            mesh_transparent=(
+                _classiccatalogassets.meshes
+                .level_select_button_transparent.get()
+            ),
+            mask_texture=(
+                _classiccatalogassets.textures.map_preview_mask.get()
+            ),
         )
 
         self._map_buttonwidget = None
         if len(self._valid_maps_owned) > 1:
-            original_buttonwidget(  # map_prev
+            original_buttonwidget( # map_prev
                 parent=self._subcontainer,
                 position=(h + scroll_width * 0.46 - 50 - 1, v - 63),
                 size=(35, 35),
@@ -1577,7 +2648,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
                 enable_sound=False,
                 repeat=True,
             )
-            original_buttonwidget(  # map_next
+            original_buttonwidget( # map_next
                 parent=self._subcontainer,
                 position=(h + scroll_width * (0.655 if is_small_ui else 0.6225) + 5, v - 63),
                 size=(35, 35),
@@ -1629,8 +2700,7 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
         )
         v -= map_height
 
-        config = self._settings
-        assert config
+        config = self._settings; assert config
         for setting in self._settings_defs:
             value = setting.default
             value_type = type(value)
@@ -1674,12 +2744,12 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
                         )
                     if not isinstance(choice[1], value_type):
                         invalid = True
-                        # raise TypeError(
+                        #raise TypeError(
                         #    'Choice type does not match default value; choice:'
                         #    + repr(choice)
                         #    + '; setting:'
                         #    + repr(setting)
-                        # )
+                        #)
                 if value_type not in (int, float):
                     raise TypeError(
                         'Choice type setting must have int or float default; '
@@ -1881,8 +2951,6 @@ class FluffyPlaylistEditGameWindow(PlaylistEditGameWindow):
 
 
 original_filter_playlist = filter_playlist
-
-
 def new_filter_playlist(
     playlist: TypedPlaylistDict,
     sessiontype: type[bs.Session],
@@ -1915,7 +2983,7 @@ def new_filter_playlist(
         unowned_maps = []
         unowned_game_types = set()
 
-    for entry in deepcopy(playlist):  # pyright: ignore[reportAssignmentType]
+    for entry in deepcopy(playlist): # pyright: ignore[reportAssignmentType]
         entry: TypedPlaylistDict
         # 'map' used to be called 'level' here.
         if 'level' in entry:
@@ -2082,8 +3150,8 @@ def new_filter_playlist(
         # but, we couldn't get game's GameActivity class name from `entry['type']`
         except AttributeError as e:
             logging.warning(
-                'Get class failed while scanning playlist \'%s\': %s', name, e
-            )
+                    'Get class failed while scanning playlist \'%s\': %s', name, e
+                )
             entry['is_game_invalid'] = True
 
         # We 'manually' add some of basic ba*.setting(s) to the filter
@@ -2105,15 +3173,13 @@ def new_filter_playlist(
 
 
 def apply_packages():
-    # Playlist editor controller for PlaylistEditWindow
-    bauiv1lib.playlist.editcontroller.PlaylistEditController = FluffyPlaylistEditController
+    bauiv1lib.playlist.editcontroller.PlaylistEditController = FluffyPlaylistEditController # Playlist editor controller for PlaylistEditWindow
 
-    bauiv1lib.playlist.editgame.PlaylistEditGameWindow = FluffyPlaylistEditGameWindow  # Playlist Game Editer Window
-    bauiv1lib.playlist.edit.PlaylistEditWindow = FluffyPlaylistEditWindow  # Playlist Editor Window
+    bauiv1lib.playlist.editgame.PlaylistEditGameWindow = FluffyPlaylistEditGameWindow # Playlist Game Editer Window
+    bauiv1lib.playlist.edit.PlaylistEditWindow = FluffyPlaylistEditWindow # Playlist Editor Window
 
     bs.filter_playlist = new_filter_playlist
-    # pyright: ignore[reportAttributeAccessIssue]
-    bs._playlist.filter_playlist = new_filter_playlist
+    bs._playlist.filter_playlist = new_filter_playlist # pyright: ignore[reportAttributeAccessIssue]
 
 
 # ba_meta export babase.Plugin
