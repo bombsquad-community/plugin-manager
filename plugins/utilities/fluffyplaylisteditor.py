@@ -41,7 +41,7 @@ plugman = dict(
     description="A simple not-so advanced Playlist Editor",
     external_url="https://discord.com/channels/1001896771347304639/1483463979450896445",
     authors=[
-        {"name": "FluffyPal", "email": "", "discord": "fluffypal"}
+        {"name": "FluffyPal", "email": "", "discord": "fluffypal", "github": "FluffyPal0"}
     ],
     version="2.0.0",
 )
