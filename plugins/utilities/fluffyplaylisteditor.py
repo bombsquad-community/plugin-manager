@@ -81,9 +81,9 @@ import bascenev1 as bs
 import bauiv1 as bui
 
 # Backward support between current latest release
-if app.env.engine_build_number >= 23106: # V1.8.11
+if app.env.engine_build_number >= 23106:  # V1.8.11
     from bauiv1lib import _classiccatalogassets
-else: #v1.8.10-
+else:  # v1.8.10-
     from bauiv1 import _classiccatalogassets
 
 from copy import deepcopy
