@@ -70,7 +70,6 @@ from babase import (
 )
 from bauiv1lib.playlist.editcontroller import PlaylistEditController
 import bauiv1lib.playlist.editcontroller
-from bauiv1lib import _classiccatalogassets
 from bauiv1lib.playlist.editgame import PlaylistEditGameWindow
 import bauiv1lib.playlist.editgame
 from bauiv1lib.playlist.edit import PlaylistEditWindow
@@ -80,6 +79,13 @@ from babase import app, Plugin
 import babase
 import bascenev1 as bs
 import bauiv1 as bui
+
+# Backward support between current latest release
+if app.env.engine_build_number >= 23106: # V1.8.11
+    from bauiv1lib import _classiccatalogassets
+else: #v1.8.10-
+    from bauiv1 import _classiccatalogassets
+
 from copy import deepcopy
 import logging
 import json
